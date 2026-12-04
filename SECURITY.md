@@ -28,29 +28,31 @@ traffic and service workers. A separate production runtime check enables the
 worker and verifies offline shell loading and the absence of cached API responses.
 Neither test establishes production ingress security. See the [verification scope](TECHNICAL.md#testing).
 
-## Mobile dependency advisory review
+## Dependency advisory review
 
-The 15 October 2026 review traced 23 npm package findings to three advisories.
-Most findings were parent packages inheriting an affected dependency.
+The 4 December 2026 review left `pnpm audit` and `npm audit --prefix mobile`
+with no known vulnerabilities. Every affected package was build or lint
+tooling. None of them handles feed or article input.
 
-| Dependency | Affected use in this project | Disposition |
+| Dependency | Affected path | Disposition |
 | --- | --- | --- |
-| [`uuid`](https://github.com/advisories/GHSA-w5hq-g745-h8pq) | Xcode project generation uses only `v4()` without an output buffer. The advisory affects buffered `v3()`, `v5()`, and `v6()` calls. | Override `xcode@3.0.1` to use `uuid@11.1.1`. Its CommonJS `v4()` API remains compatible. |
-| [`braces`](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm) | Metro's file watchers match repository files against configuration-derived glob patterns. Feed and article input does not supply these patterns. | No patched release was available. Retain the toolchain dependency and recheck upstream releases. |
-| [`node-forge`](https://github.com/advisories/GHSA-86w9-cpqp-85rv) | Expo development code signing uses certificate and signature verification. Native signing utilities also parse certificates. The web reader has no Expo update-signing configuration. | No patched release was available. Retain the toolchain dependency and recheck upstream releases. |
+| [`cross-spawn`](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) | ESLint in the root package. The advisories affect Windows only. | ESLint's existing `^7.0.6` range resolves 7.1.2. |
+| [`glob`](https://github.com/advisories/GHSA-qxr8-q827-836c) and [`zod`](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) | Serwist's service-worker build in the root package. Expo's CLI and config tooling in the Expo package. | Serwist 9.5.15 and Expo 57.0.34 depend on glob 14.0.7. Serwist's zod resolves 4.6.7. Expo 57.0.34 no longer depends on zod. |
+| [`minimatch`](https://github.com/advisories/GHSA-c859-jr93-m5j4) | glob 14 and typescript-eslint 8.74 in the root package. glob 14 and `@expo/fingerprint` in the Expo package. | All paths resolve 11.0.10. Every `@expo/fingerprint` release still declares `^10.2.6`, so a `@expo/fingerprint@^0.20.17` override selects `^11.0.8`. ESLint's minimatch 3 is outside the affected range. |
 
-The reviewed browser export's source map contained none of these three packages,
-and the production container's installed package inventory contained none of them.
-Expo's Metro module loader is included in the browser bundle, but its affected
-CLI signing dependencies are not. This assessment covers these advisory paths,
-not every dependency or future toolchain configuration.
+`@expo/fingerprint` uses only the `Minimatch` class, its `pattern` and `negate`
+fields, and `match()`. None of them was removed in minimatch 11. Fingerprint's
+ignore rules made the same decisions under minimatch 10.2.6 and 11.0.10 for
+about 29,000 project and dependency paths.
 
-The scoped UUID override removed all seven moderate package findings. Sixteen
-high findings remained from `braces` and `node-forge`. Xcode ID generation and a
-synthetic project serialization round trip passed before and after the override.
-Recheck with `npm audit --prefix mobile` and `npm ls --prefix mobile --all` after
-toolchain updates. npm's proposed Expo 44 and React Native 0.72 downgrades are
-incompatible with this project's supported toolchain.
+Expo 57.0.34 uses xcode 4, which has no `uuid` dependency. The October review's
+`xcode@3.0.1` UUID override and the `zod` pin no longer match any package, so
+they were removed. `braces` and `node-forge` now resolve patched releases.
+
+Recheck with `pnpm audit`, `npm audit --prefix mobile`, and
+`npm ls --prefix mobile --all` after toolchain updates. `npm audit fix --force`
+proposes Expo downgrades that are incompatible with this project's supported
+toolchain.
 
 See [DEPLOYMENT.md](DEPLOYMENT.md) for hardened hosting and
 [TECHNICAL.md](TECHNICAL.md) for the application's security boundaries.

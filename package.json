@@ -1,6 +1,6 @@
 {
   "name": "thedailyfeed",
-  "version": "1.2.14",
+  "version": "1.2.15",
   "description": "Self-hosted daily RSS reader built with Expo and React Native for the web, with streaming feeds and offline snapshots.",
   "private": true,
   "repository": {
@@ -33,12 +33,12 @@
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "rss-parser": "^3.13.0",
-    "serwist": "9.5.12"
+    "serwist": "9.5.15"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",
-    "@serwist/cli": "9.5.12",
-    "@serwist/next": "9.5.12",
+    "@serwist/cli": "9.5.15",
+    "@serwist/next": "9.5.15",
     "@types/node": "^24.13.3",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.5",

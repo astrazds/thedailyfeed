@@ -1,6 +1,6 @@
 # Technical documentation for The Daily Feed
 
-This document reflects the 1.2.14 implementation as of December 4, 2026.
+This document reflects the 1.2.15 implementation as of December 4, 2026.
 
 ## System overview
 
@@ -460,6 +460,14 @@ Empty inventory, missing data, and the old Expo proof are decided in
 - The Expo package has its own npm lockfile and dependency versions. Its current
   TypeScript range is `~6.0.3` and its Node type range is `^22.0.0`. Those type
   declarations do not select a different server runtime.
+- [Dependabot](.github/dependabot.yml) checks the root pnpm package, the Expo npm
+  package, GitHub Actions, and the Dockerfile weekly. Each directory gets one
+  pull request for minor and patch updates and one for security updates. Each
+  major update gets its own pull request, and nothing merges automatically.
+- Dependabot version updates skip Node image majors, Expo SDK majors, and
+  `@types/node` 25 or later. They also skip the React and React Native versions
+  that Expo selects. Security updates still apply to every dependency. Upgrade
+  the Expo SDK with `npx expo install expo@^<sdk> --fix`.
 
 ### Containers and GitHub Actions
 
