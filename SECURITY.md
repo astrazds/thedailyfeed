@@ -47,7 +47,9 @@ about 29,000 project and dependency paths.
 
 Expo 57.0.34 uses xcode 4, which has no `uuid` dependency. The October review's
 `xcode@3.0.1` UUID override and the `zod` pin no longer match any package, so
-they were removed. `braces` and `node-forge` now resolve patched releases.
+they were removed. GitHub withdrew the October advisories for
+[`braces`](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm) and
+[`node-forge`](https://github.com/advisories/GHSA-86w9-cpqp-85rv).
 
 Recheck with `pnpm audit`, `npm audit --prefix mobile`, and
 `npm ls --prefix mobile --all` after toolchain updates. `npm audit fix --force`
