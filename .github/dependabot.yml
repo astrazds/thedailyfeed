@@ -1,0 +1,52 @@
+version: 2
+
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      root-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      root-minor-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  # Expo SDK upgrades run through `npx expo install expo@^<sdk> --fix`, which
+  # selects the React and React Native versions listed in
+  # expo/bundledNativeModules.json.
+  - package-ecosystem: "npm"
+    directory: "/mobile"
+    schedule:
+      interval: "weekly"
+    groups:
+      mobile-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      expo-sdk:
+        applies-to: version-updates
+        patterns: ["expo", "expo-*", "react", "react-dom", "react-native", "react-native-*"]
+      mobile-minor-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      actions-minor-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
