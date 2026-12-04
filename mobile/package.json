@@ -14,7 +14,7 @@
     "verify:articles": "tsx scripts/verify-articles.ts"
   },
   "dependencies": {
-    "@native-html/render": "1.0.3",
+    "@native-html/render": "1.0.4",
     "dompurify": "^3.5.0",
     "expo": "57.0.34",
     "expo-font": "~57.0.4",
@@ -27,7 +27,7 @@
     "react-native-web": "~0.21.0"
   },
   "devDependencies": {
-    "@playwright/test": "^1.58.0",
+    "@playwright/test": "^1.65.1",
     "@types/jsdom": "^30.0.0",
     "@types/node": "^22.0.0",
     "@types/pixelmatch": "^5.2.6",
