@@ -2,6 +2,10 @@
 set -eu
 
 COMPOSE_FILE="${COMPOSE_FILE:-compose.yml}"
+if [ "${ENV_FILE+x}" = x ] && { [ ! -f "$ENV_FILE" ] || [ ! -r "$ENV_FILE" ]; }; then
+  echo "The selected ENV_FILE must be a readable file." >&2
+  exit 1
+fi
 ENV_FILE="${ENV_FILE:-.env.production}"
 
 read_package_version() {

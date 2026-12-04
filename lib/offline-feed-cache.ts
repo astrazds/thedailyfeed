@@ -1,5 +1,5 @@
 import type { FeedApiResponse } from './types';
-import { getDayKeyForTimeZone, normalizeTimeZone } from './date-utils';
+import { normalizeTimeZone } from './date-utils';
 import { parseSerializedFeedItems } from './feed-stream-parser';
 import { logger } from './logger';
 
@@ -53,12 +53,16 @@ function parseStoredSnapshot(value: unknown): StoredSnapshot | null {
     return null;
   }
 
+  const canonicalZone = normalizeTimeZone(timeZone);
+  const storedSuffix = `::${timeZone}`;
   return {
-    cacheKey,
-    timeZone: normalizeTimeZone(timeZone),
+    cacheKey: cacheKey.endsWith(storedSuffix)
+      ? cacheKey.slice(0, -storedSuffix.length) + `::${canonicalZone}`
+      : cacheKey,
+    timeZone: canonicalZone,
     dayKey,
     savedAt,
-    items: parseSerializedFeedItems(value.items),
+    items: parseSerializedFeedItems(value.items) ?? [],
   };
 }
 
@@ -175,17 +179,18 @@ function writeAllSnapshots(snapshots: StoredSnapshot[]): boolean {
   }
 
   const cappedSnapshots = pruneSnapshotsToLimits(snapshots);
-  const initial = tryWriteSnapshots(cappedSnapshots);
-  if (initial === 'saved') return true;
-  if (initial === 'failed') return false;
+  if (cappedSnapshots.length === 0) {
+    return tryWriteSnapshots([]) === 'saved';
+  }
 
-  for (let count = cappedSnapshots.length - 1; count >= 0; count -= 1) {
-    const reduced = cappedSnapshots.slice(0, count);
-    const result = tryWriteSnapshots(reduced);
+  for (let count = cappedSnapshots.length; count > 0; count -= 1) {
+    const result = tryWriteSnapshots(cappedSnapshots.slice(0, count));
     if (result === 'failed') return false;
     if (result === 'saved') {
-      logger.warn('Pruned offline feed snapshots after localStorage quota failure');
-      return count > 0;
+      if (count < cappedSnapshots.length) {
+        logger.warn('Pruned offline feed snapshots after localStorage quota failure');
+      }
+      return true;
     }
   }
 
@@ -196,6 +201,7 @@ function writeAllSnapshots(snapshots: StoredSnapshot[]): boolean {
 export function saveOfflineFeedSnapshot(
   feedUrls: string[],
   timeZone: string,
+  dayKey: string,
   items: FeedApiResponse['items']
 ): boolean {
   const normalizedTimeZone = normalizeTimeZone(timeZone);
@@ -203,9 +209,9 @@ export function saveOfflineFeedSnapshot(
   const nextSnapshot = trimSnapshotToByteLimit({
     cacheKey,
     timeZone: normalizedTimeZone,
-    dayKey: getDayKeyForTimeZone(new Date(), normalizedTimeZone),
+    dayKey,
     savedAt: new Date().toISOString(),
-    items: parseSerializedFeedItems(items),
+    items: parseSerializedFeedItems(items) ?? [],
   });
 
   const existing = readAllSnapshots().filter((entry) => entry.cacheKey !== cacheKey);

@@ -1,9 +1,10 @@
 import { FEED_OVERALL_TIMEOUT_MS, FEED_REQUEST_TIMEOUT_MS } from './constants';
 import { cacheFeed, getCachedFeedSplit } from './feed-cache';
+import { FeedTimeoutError } from './feed-fetcher';
 import { filterTodayItems, parseFeedsProgressively, sortByDate } from './rss';
 import type { ValidatedFeedSet } from './feed-request-validation';
 import type { ProgressiveFeedParseResult } from './rss';
-import type { FeedItem, FeedProgressEvent } from './types';
+import type { FeedItem, FeedProgressEvent, FeedSourceResult } from './types';
 
 type FeedCacheSplit = ReturnType<typeof getCachedFeedSplit>;
 
@@ -37,6 +38,7 @@ export interface FeedRequestOutcome {
   fetchedFeedCount: number;
   timedOutFeedCount: number;
   failedFeedCount: number;
+  feedResults: FeedSourceResult[];
   metrics: FeedRequestMetrics;
 }
 
@@ -85,7 +87,7 @@ function createRequestBudgetSignal(
   const controller = new AbortController();
   const abortFromInput = () => controller.abort(inputSignal?.reason);
   const timeout = setTimeout(() => {
-    controller.abort(new Error('Feed request timed out.'));
+    controller.abort(new FeedTimeoutError(timeoutMs));
   }, timeoutMs);
 
   if (inputSignal?.aborted) {
@@ -136,6 +138,7 @@ export async function* executeFeedRequestProgressively(
   const aggregatedItems: FeedItem[] = [];
   const parseStartedAt = allCached ? startedAt : deps.now();
   const fetched: Array<{ feedUrl: string; items: FeedItem[]; status: ProgressiveFeedParseResult['status'] }> = [];
+  const feedResults: FeedSourceResult[] = [];
   let completedFeeds = 0;
 
   yield {
@@ -151,6 +154,7 @@ export async function* executeFeedRequestProgressively(
     completedFeeds += 1;
     const todayItems = filterAndSortToday(cachedFeed.items, input.feedSet.timeZone, todayReferenceDate);
     aggregatedItems.push(...todayItems);
+    feedResults.push({ feedUrl: cachedFeed.feedUrl, status: 'cached', itemCount: todayItems.length });
 
     yield {
       type: 'feed_result',
@@ -185,6 +189,7 @@ export async function* executeFeedRequestProgressively(
         }
         const todayItems = filterAndSortToday(feedResult.items, input.feedSet.timeZone, todayReferenceDate);
         aggregatedItems.push(...todayItems);
+        feedResults.push({ feedUrl: feedResult.feedUrl, status: feedResult.status, itemCount: todayItems.length });
 
         yield {
           type: 'feed_result',
@@ -220,6 +225,7 @@ export async function* executeFeedRequestProgressively(
     fetchedFeedCount: fetched.length,
     timedOutFeedCount,
     failedFeedCount,
+    feedResults,
     metrics: {
       requestId: input.requestId,
       cached: allCached,

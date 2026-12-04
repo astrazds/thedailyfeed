@@ -117,9 +117,8 @@ XML tests. Run `mise run install` after installing the toolchain.
   synthetic previous worker unless `RUNTIME_PREVIOUS_URL` names a prior build.
 - `npm test --prefix mobile`: Expo transport, article, and profile tests.
 - `mise run verify` runs [scripts/verify-ci.sh](scripts/verify-ci.sh), the complete gate before commit or
-  deployment. It installs dependencies and Chromium, runs default tests and
-  browser and worker runtime checks, and builds an unpublished Docker image. Run `mise run integration`
-  separately for opt-in API coverage.
+  deployment. It installs dependencies and Chromium, runs the unit and API integration tests,
+  checks the browser and worker runtime, and builds an unpublished Docker image.
 - Documentation-only changes need `mise run test` for the documentation claim
   checks, `git diff --check`, and diff review of referenced paths. They do not
   need an application build or a release bump.
@@ -143,7 +142,7 @@ XML tests. Run `mise run install` after installing the toolchain.
 
 <!-- BEGIN:nextjs-agent-rules -->
 
-# This is NOT the Next.js you know
+## This is NOT the Next.js you know
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 

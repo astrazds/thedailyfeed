@@ -302,17 +302,51 @@ function hydrateFeeds(): Feed[] {
   return getDefaultFeeds();
 }
 
-export class FeedStorageError extends Error {
+export class FeedManagerError extends Error {}
+
+export class FeedStorageError extends FeedManagerError {
   constructor() {
     super('Unable to save feeds in browser storage. Allow site storage or free up browser space, then try again.');
     this.name = 'FeedStorageError';
   }
 }
 
-export class FeedLimitError extends Error {
+export class FeedLimitError extends FeedManagerError {
   constructor() {
     super(`You can save up to ${MAX_FEEDS_PER_REQUEST} feeds. Delete a feed before adding another.`);
     this.name = 'FeedLimitError';
+  }
+}
+
+export class FeedDuplicateError extends FeedManagerError {
+  constructor(readonly existingName: string) {
+    super(`This feed URL is already saved as “${existingName}”.`);
+    this.name = 'FeedDuplicateError';
+  }
+}
+
+export type FeedValidationFailure =
+  | { reason: 'invalid' }
+  | { reason: 'unavailable' }
+  | { reason: 'rate-limited'; retryAfterSeconds?: number };
+
+function feedValidationMessage(failure: FeedValidationFailure): string {
+  switch (failure.reason) {
+    case 'invalid':
+      return 'This URL did not return a valid RSS or Atom feed. Check the address and try again.';
+    case 'unavailable':
+      return 'Unable to check this feed right now. Check your connection and try again in a moment.';
+    case 'rate-limited':
+      return failure.retryAfterSeconds
+        ? `Too many feed checks. Wait ${failure.retryAfterSeconds} ${failure.retryAfterSeconds === 1 ? 'second' : 'seconds'}, then try again.`
+        : 'Too many feed checks. Wait a moment, then try again.';
+  }
+}
+
+export class FeedValidationError extends FeedManagerError {
+  constructor(readonly failure: FeedValidationFailure) {
+    super(feedValidationMessage(failure));
+    this.name = 'FeedValidationError';
   }
 }
 
@@ -368,13 +402,14 @@ function createFeed(url: string, name: string, enabled = true): Feed {
   };
 }
 
+function assertUniqueFeedUrl(feeds: Feed[], url: string, editedId?: string): void {
+  const existingFeed = feeds.find(feed => feed.id !== editedId && feed.url === url);
+  if (existingFeed) throw new FeedDuplicateError(existingFeed.name);
+}
+
 function addFeedTo(feeds: Feed[], url: string, name: string): Feed[] {
   const normalized = normalizeFeedMutationInput(url, name);
-  const existingFeed = feeds.find((feed) => feed.url === normalized.url);
-  if (existingFeed) {
-    throw new Error(`Feed already exists: ${existingFeed.name}`);
-  }
-
+  assertUniqueFeedUrl(feeds, normalized.url);
   assertFeedCapacity(feeds);
   const feed = createFeed(normalized.url, normalized.name);
   return [...feeds, feed];
@@ -421,8 +456,7 @@ function importFeedsInto(
 
 function updateFeedIn(feeds: Feed[], id: string, updates: Pick<Feed, 'url' | 'name'>): Feed[] {
   const normalizedUpdates = normalizeFeedMutationInput(updates.url, updates.name);
-  const existingFeed = feeds.find(feed => feed.id !== id && feed.url === normalizedUpdates.url);
-  if (existingFeed) throw new Error(`Feed already exists: ${existingFeed.name}`);
+  assertUniqueFeedUrl(feeds, normalizedUpdates.url, id);
 
   let found = false;
   const updatedFeeds = feeds.map((feed) => {
@@ -463,8 +497,11 @@ export async function runFeedManagerOperation(
   if (operation.type === 'hydrate') {
     return { type: 'hydrate', feeds: hydrateFeeds() };
   }
-  if (operation.type === 'add') assertFeedCapacity(feedsForMutation());
   if (operation.type === 'add' || operation.type === 'edit') {
+    const feeds = feedsForMutation();
+    const { url } = normalizeFeedMutationInput(operation.url, operation.name);
+    assertUniqueFeedUrl(feeds, url, operation.type === 'edit' ? operation.id : undefined);
+    if (operation.type === 'add') assertFeedCapacity(feeds);
     await operation.validateFeedUrl(operation.url.trim());
   }
 

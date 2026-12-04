@@ -124,8 +124,8 @@ and announcement routing. Opening the dialog does not start a separate request.
 The lifecycle remains the authority for outcomes. Resolving a refresh Promise
 does not establish that every feed loaded. Counts include failed and timed-out
 sources, and an early stream close leaves unfinished rows marked **Not checked**.
-Snapshot persistence requires `done` or a validated JSON response. It is separate
-from whether every source succeeded.
+The reader saves a completed edition when it has a successful or cached source.
+An all-failed refresh preserves the previous same-day offline copy.
 
 Only the active reader or manager context announces feed activity. Form messages
 use a separate status region. The refresh control stays mounted while disabled
@@ -136,10 +136,10 @@ The web motion adapter consumes the same loading state. Media queries stop
 rotation and placeholder pulses when reduced motion is enabled, without a
 separate loading lifecycle or another feed request.
 
-The non-stream JSON compatibility path has no individual feed outcomes. It
-assigns the same aggregate status and item count to every enabled source. The
-manager displays only each row's status, so it never presents that aggregate
-count as a source-specific value.
+JSON and NDJSON use the same per-source outcomes. The reader also accepts legacy
+JSON responses that omit source outcomes and displays their aggregate status.
+Each saved URL keeps its original spelling. Equivalent URLs share a retrieval
+and status, even when they have separate manager rows.
 
 ## Shared policies serve concrete consumers
 

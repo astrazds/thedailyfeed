@@ -41,7 +41,7 @@ npm test --prefix mobile
 pnpm version:check
 pnpm lint
 pnpm exec tsc --noEmit
-pnpm test
+RUN_INTEGRATION_TESTS=true pnpm test
 pnpm build
 
 if [ "${GITHUB_ACTIONS:-false}" = true ]; then

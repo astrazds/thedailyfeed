@@ -1,5 +1,5 @@
 import type { FeedItem } from './types';
-import type { FeedApiResponse, FeedStreamChunk, FeedStreamStatus } from './types';
+import type { FeedApiResponse, FeedSourceResult, FeedStreamChunk, FeedStreamStatus } from './types';
 
 type SerializedFeedItem = FeedApiResponse['items'][number];
 
@@ -24,7 +24,7 @@ function parseSerializedFeedItem(value: unknown): SerializedFeedItem | null {
     return null;
   }
 
-  const { title, link, pubDate, description, contentHtml, source } = value;
+  const { entryId, title, link, pubDate, description, contentHtml, source } = value;
   if (
     typeof title !== 'string' ||
     typeof link !== 'string' ||
@@ -43,7 +43,12 @@ function parseSerializedFeedItem(value: unknown): SerializedFeedItem | null {
     return null;
   }
 
+  if (entryId !== undefined && (typeof entryId !== 'string' || !entryId)) {
+    return null;
+  }
+
   return {
+    ...(entryId !== undefined ? { entryId } : {}),
     title,
     link,
     pubDate,
@@ -53,9 +58,9 @@ function parseSerializedFeedItem(value: unknown): SerializedFeedItem | null {
   };
 }
 
-export function parseSerializedFeedItems(value: unknown): FeedApiResponse['items'] {
+export function parseSerializedFeedItems(value: unknown): FeedApiResponse['items'] | null {
   if (!Array.isArray(value)) {
-    return [];
+    return null;
   }
 
   return value.flatMap((item) => {
@@ -65,7 +70,7 @@ export function parseSerializedFeedItems(value: unknown): FeedApiResponse['items
 }
 
 export function deserializeFeedItems(items: unknown): FeedItem[] {
-  return parseSerializedFeedItems(items).map((item) => ({
+  return (parseSerializedFeedItems(items) ?? []).map((item) => ({
     ...item,
     pubDate: new Date(item.pubDate),
   }));
@@ -78,13 +83,16 @@ export function serializeFeedItems(items: FeedItem[]): FeedApiResponse['items'] 
   }));
 }
 
+export function feedItemIdentity(item: FeedItem): string {
+  return item.entryId !== undefined
+    ? `entry:${item.entryId}`
+    : `legacy:${item.link}|${item.pubDate.toISOString()}|${item.source}`;
+}
+
 export function mergeAndSortFeedItems(previous: FeedItem[], nextItems: FeedItem[]): FeedItem[] {
   const map = new Map<string, FeedItem>();
-  for (const item of previous) {
-    map.set(`${item.link}|${item.pubDate.toISOString()}|${item.source}`, item);
-  }
-  for (const item of nextItems) {
-    map.set(`${item.link}|${item.pubDate.toISOString()}|${item.source}`, item);
+  for (const item of [...previous, ...nextItems]) {
+    map.set(feedItemIdentity(item), item);
   }
 
   return Array.from(map.values()).sort((a, b) => b.pubDate.getTime() - a.pubDate.getTime());
@@ -103,11 +111,41 @@ export function parseFeedApiResponse(value: unknown): FeedApiResponse | null {
     return null;
   }
 
+  const items = parseSerializedFeedItems(value.items);
+  if (!items) {
+    return null;
+  }
+
+  let feedResults: FeedSourceResult[] | undefined;
+  if (value.feedResults !== undefined) {
+    if (!Array.isArray(value.feedResults)) {
+      return null;
+    }
+    feedResults = value.feedResults.flatMap((result) => {
+      const parsed = parseFeedSourceResult(result);
+      return parsed ? [parsed] : [];
+    });
+  }
+
   return {
-    items: parseSerializedFeedItems(value.items),
+    items,
     cached: value.cached,
     ...(value.timeZone !== undefined ? { timeZone: value.timeZone } : {}),
+    ...(feedResults ? { feedResults } : {}),
   };
+}
+
+function parseFeedSourceResult(value: unknown): FeedSourceResult | null {
+  if (
+    !isRecord(value) ||
+    typeof value.feedUrl !== 'string' ||
+    !isFeedStreamStatus(value.status) ||
+    !isFiniteNonNegativeNumber(value.itemCount)
+  ) {
+    return null;
+  }
+
+  return { feedUrl: value.feedUrl, status: value.status, itemCount: value.itemCount };
 }
 
 function parseFeedStreamChunk(value: unknown): FeedStreamChunk | null {
@@ -148,10 +186,12 @@ function parseFeedStreamChunk(value: unknown): FeedStreamChunk | null {
   }
 
   if (value.type === 'feed_result') {
+    const items = parseSerializedFeedItems(value.items);
     if (
       typeof value.feedUrl !== 'string' ||
       !isFeedStreamStatus(value.status) ||
-      !isFiniteNonNegativeNumber(value.itemCount)
+      !isFiniteNonNegativeNumber(value.itemCount) ||
+      !items
     ) {
       return null;
     }
@@ -166,7 +206,7 @@ function parseFeedStreamChunk(value: unknown): FeedStreamChunk | null {
       feedUrl: value.feedUrl,
       status: value.status,
       itemCount: value.itemCount,
-      items: parseSerializedFeedItems(value.items),
+      items,
     };
   }
 

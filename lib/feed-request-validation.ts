@@ -1,6 +1,6 @@
 import { normalizeTimeZone } from './date-utils';
 import { MAX_FEEDS_PER_REQUEST } from './constants';
-import { isValidFeedUrl } from './url-validator';
+import { canonicalFeedUrl, isValidFeedUrl } from './url-validator';
 
 export interface ValidatedFeedSet {
   feedUrls: string[];
@@ -38,21 +38,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function normalizeFeedUrl(value: string): string | null {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return null;
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return null;
-  }
-
-  parsed.hash = '';
-  const normalized = parsed.href;
-  return isValidFeedUrl(normalized) ? normalized : null;
+  const canonical = canonicalFeedUrl(value);
+  return canonical && isValidFeedUrl(canonical) ? canonical : null;
 }
 
 export function validateFeedRequestBody(body: unknown): FeedRequestValidationResult {

@@ -240,6 +240,21 @@ export function shouldBlockPrivateNetworks(): boolean {
   return process.env.NODE_ENV === 'production' && process.env.ALLOW_PRIVATE_NETWORKS !== 'true';
 }
 
+export function canonicalFeedUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
 declare const feedUrlBrand: unique symbol;
 
 export type FeedUrl = string & { readonly [feedUrlBrand]: true };

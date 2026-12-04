@@ -20,7 +20,7 @@ import RenderHTML, {
 import type { FeedItem } from "../../lib/types";
 import { normalizeSafeArticleLink } from "../../lib/feed-link-policy";
 import { normalizeFeedContentUrl } from "../../lib/feed-content-normalization";
-import { prepareArticle } from "./article-content";
+import { prepareArticleDisplay } from "./article-content";
 import type { ReaderPalette } from "./contracts";
 import { readerFaces, readerHeadingLineHeight } from "./reader-theme";
 
@@ -180,16 +180,12 @@ export function ArticleCard({
 }) {
   const [expanded, setExpanded] = useState(false);
   const contentId = useId();
-  const content = useMemo(() => {
-    const plainDescription = (item.description ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
-    return prepareArticle(
-      item.contentHtml || `<p>${plainDescription}</p>`,
-      item.link,
-    );
-  }, [item.contentHtml, item.description, item.link]);
+  const { contentHtml, description, link } = item;
+  const content = useMemo(
+    () => prepareArticleDisplay({ contentHtml, description, link }),
+    [contentHtml, description, link],
+  );
+  const rich = content.kind === "rich";
   const titleLink = normalizeFeedContentUrl(
     normalizeSafeArticleLink(item.link),
     null,
@@ -198,17 +194,13 @@ export function ArticleCard({
   const defaultTextProps = useMemo(
     () => ({
       selectable: true,
-      style: item.contentHtml
-        ? webProse
-        : ({ overflowWrap: "anywhere" } as WebTextStyle),
+      style: rich ? webProse : ({ overflowWrap: "anywhere" } as WebTextStyle),
     }),
-    [item.contentHtml],
+    [rich],
   );
   const htmlSource = useMemo(
-    () => ({
-      html: expanded || !item.contentHtml ? content.full : content.preview,
-    }),
-    [expanded, content, item.contentHtml],
+    () => ({ html: expanded ? content.full : content.preview }),
+    [expanded, content],
   );
   const styles = useMemo(
     () => ({
@@ -228,7 +220,7 @@ export function ArticleCard({
         p: {
           marginTop: 0,
           marginBottom: 24,
-          lineHeight: item.contentHtml ? 25.6 : 28.8,
+          lineHeight: rich ? 25.6 : 28.8,
         },
         h1: {
           fontFamily: readerFaces.regular,
@@ -320,7 +312,7 @@ export function ArticleCard({
         "reader-last-image": { marginBottom: 16 },
       },
     }),
-    [palette, item.contentHtml],
+    [palette, rich],
   );
   const linkProps = useMemo(
     () => ({
@@ -399,7 +391,7 @@ export function ArticleCard({
           enableCSSInlineProcessing={false}
         />
       </View>
-      {item.contentHtml && content.truncated && (
+      {content.truncated && (
         <View
           style={{
             display: "block",

@@ -18,6 +18,7 @@ import type { FeedUrl } from './url-validator';
 
 export const MAX_FEED_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_FEED_REDIRECTS = 5;
+const XML_DECLARATION_SNIFF_BYTES = 1024;
 
 export interface OutboundFeedXmlOptions extends FeedSecurityOptions {
   maxBytes?: number;
@@ -30,6 +31,13 @@ export class FeedFetchError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'FeedFetchError';
+  }
+}
+
+export class FeedHttpStatusError extends FeedFetchError {
+  constructor(readonly status: number) {
+    super(`Feed request failed with HTTP ${status}.`);
+    this.name = 'FeedHttpStatusError';
   }
 }
 
@@ -47,27 +55,24 @@ export class FeedTimeoutError extends FeedFetchError {
   }
 }
 
-export function isAbortError(error: unknown): boolean {
-  return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
+export function isDeadlineReason(reason: unknown): boolean {
+  return reason instanceof FeedTimeoutError || (reason instanceof Error && reason.name === 'TimeoutError');
 }
 
-function createAbortError(): Error {
+export function abortReason(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) {
+    return signal.reason;
+  }
+
   const error = new Error('Feed fetch aborted.');
   error.name = 'AbortError';
   return error;
 }
 
-function throwIfAborted(signal?: AbortSignal): void {
-  if (!signal?.aborted) {
-    return;
+export function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw abortReason(signal);
   }
-
-  const reason = signal.reason;
-  if (reason instanceof Error) {
-    throw reason;
-  }
-
-  throw createAbortError();
 }
 
 function createSecureLookup(
@@ -102,143 +107,139 @@ function createSecureLookup(
   };
 }
 
-async function getValidatedAddresses(url: URL, options: OutboundFeedXmlOptions): Promise<ResolvedAddress[]> {
-  return resolveAndValidateHostname(url.hostname, options);
+function bomEncoding(body: Uint8Array): string | null {
+  if (body[0] === 0xef && body[1] === 0xbb && body[2] === 0xbf) return 'utf-8';
+  if (body[0] === 0xfe && body[1] === 0xff) return 'utf-16be';
+  if (body[0] === 0xff && body[1] === 0xfe) return 'utf-16le';
+  return null;
 }
 
-function responseBodyToString(
-  response: IncomingMessage,
-  maxBytes: number,
-  signal?: AbortSignal
-): Promise<string> {
+function contentTypeCharset(contentType: string | undefined): string | null {
+  const match = contentType?.match(/;\s*charset\s*=\s*"?([^";\s]+)/i);
+  return match ? match[1] : null;
+}
+
+function xmlDeclarationEncoding(body: Uint8Array): string | null {
+  if (body[0] === 0x3c && body[1] === 0x00 && body[2] === 0x3f && body[3] === 0x00) return 'utf-16le';
+  if (body[0] === 0x00 && body[1] === 0x3c && body[2] === 0x00 && body[3] === 0x3f) return 'utf-16be';
+
+  const prefix = Buffer.from(body.buffer, body.byteOffset, Math.min(body.byteLength, XML_DECLARATION_SNIFF_BYTES))
+    .toString('latin1');
+  const declared = prefix.match(/^\s*<\?xml\s[^>]*?\bencoding\s*=\s*["']([A-Za-z][\w.:-]*)["']/)?.[1];
+  return declared && !/^utf-?16/i.test(declared) ? declared : null;
+}
+
+function decoderFor(label: string): TextDecoder {
+  try {
+    return new TextDecoder(label);
+  } catch {
+    return new TextDecoder('utf-8');
+  }
+}
+
+function decodeFeedXml(body: Uint8Array, contentType?: string): string {
+  const label = bomEncoding(body) ?? contentTypeCharset(contentType) ?? xmlDeclarationEncoding(body) ?? 'utf-8';
+  return decoderFor(label).decode(body);
+}
+
+function openFeedResponse(url: URL, options: OutboundFeedXmlOptions, signal: AbortSignal): Promise<IncomingMessage> {
+  const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
+  const requestOptions: RequestOptions = {
+    protocol: url.protocol,
+    hostname: url.hostname.replace(/^\[|\]$/g, ''),
+    port: url.port,
+    path: `${url.pathname}${url.search}`,
+    method: 'GET',
+    headers: {
+      Accept: ACCEPT_HEADER,
+      'User-Agent': USER_AGENT,
+    },
+    lookup: createSecureLookup(options),
+    signal,
+  };
+
+  return new Promise((resolve, reject) => {
+    const req = request(requestOptions, resolve);
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function readResponseBody(response: IncomingMessage, maxBytes: number, signal: AbortSignal): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let byteLength = 0;
 
+    const onAbort = () => fail(abortReason(signal));
+    const fail = (error: Error) => {
+      signal.removeEventListener('abort', onAbort);
+      response.destroy();
+      reject(error);
+    };
+
     response.on('data', (chunk: Buffer) => {
       byteLength += chunk.byteLength;
-
       if (byteLength > maxBytes) {
-        reject(new FeedResponseTooLargeError(maxBytes));
-        response.destroy();
+        fail(new FeedResponseTooLargeError(maxBytes));
         return;
       }
 
       chunks.push(chunk);
     });
-
-    response.on('end', () => {
-      resolve(Buffer.concat(chunks).toString('utf8'));
+    response.once('end', () => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(Buffer.concat(chunks, byteLength));
     });
-
-    response.on('error', reject);
-
-    signal?.addEventListener('abort', () => reject(signal.reason ?? createAbortError()), {
-      once: true,
-    });
+    response.once('error', fail);
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
   });
 }
 
 async function requestFeedUrl(
   url: URL,
   redirectCount: number,
-  options: OutboundFeedXmlOptions
+  options: OutboundFeedXmlOptions,
+  signal: AbortSignal
 ): Promise<string> {
-  throwIfAborted(options.signal);
-
   const maxRedirects = options.maxRedirects ?? MAX_FEED_REDIRECTS;
   const maxBytes = options.maxBytes ?? MAX_FEED_RESPONSE_BYTES;
-  const timeoutMs = options.timeoutMs ?? FEED_TIMEOUT_MS;
-  await getValidatedAddresses(url, options);
-  const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
 
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let timeout: ReturnType<typeof setTimeout> | null = null;
+  await resolveAndValidateHostname(url.hostname, options);
+  throwIfAborted(signal);
 
-    const requestOptions: RequestOptions = {
-      protocol: url.protocol,
-      hostname: url.hostname.replace(/^\[|\]$/g, ''),
-      port: url.port,
-      path: `${url.pathname}${url.search}`,
-      method: 'GET',
-      headers: {
-        Accept: ACCEPT_HEADER,
-        'User-Agent': USER_AGENT,
-      },
-      lookup: createSecureLookup(options),
-      signal: options.signal,
-    };
+  const response = await openFeedResponse(url, options, signal);
+  const statusCode = response.statusCode ?? 0;
+  const location = response.headers.location;
 
-    const finish = (callback: () => void) => {
-      if (settled) {
-        return;
-      }
+  if (statusCode >= 300 && statusCode < 400 && location) {
+    response.destroy();
 
-      settled = true;
-      if (timeout) {
-        clearTimeout(timeout);
-      }
-      callback();
-    };
+    if (redirectCount >= maxRedirects) {
+      throw new FeedFetchError('Feed redirect limit exceeded.');
+    }
 
-    const req = request(requestOptions, async (response) => {
-      try {
-        const statusCode = response.statusCode ?? 0;
-        const location = response.headers.location;
+    const redirectUrl = await validateFeedRedirectUrl(url, location, options);
+    throwIfAborted(signal);
+    return requestFeedUrl(redirectUrl, redirectCount + 1, options, signal);
+  }
 
-        if (statusCode >= 300 && statusCode < 400 && location) {
-          response.resume();
+  if (statusCode < 200 || statusCode >= 300) {
+    response.destroy();
+    throw new FeedHttpStatusError(statusCode);
+  }
 
-          if (redirectCount >= maxRedirects) {
-            throw new FeedFetchError('Feed redirect limit exceeded.');
-          }
+  const contentLength = response.headers['content-length'];
+  if (typeof contentLength === 'string' && Number.parseInt(contentLength, 10) > maxBytes) {
+    response.destroy();
+    throw new FeedResponseTooLargeError(maxBytes);
+  }
 
-          if (timeout) {
-            clearTimeout(timeout);
-            timeout = null;
-          }
-
-          const redirectUrl = await validateFeedRedirectUrl(url, location, options);
-          const body = await requestFeedUrl(redirectUrl, redirectCount + 1, options);
-          finish(() => resolve(body));
-          return;
-        }
-
-        if (statusCode < 200 || statusCode >= 300) {
-          response.resume();
-          throw new FeedFetchError(`Feed request failed with HTTP ${statusCode}.`);
-        }
-
-        const contentLength = response.headers['content-length'];
-        if (typeof contentLength === 'string' && Number.parseInt(contentLength, 10) > maxBytes) {
-          response.resume();
-          throw new FeedResponseTooLargeError(maxBytes);
-        }
-
-        const body = await responseBodyToString(response, maxBytes, options.signal);
-        finish(() => resolve(body));
-      } catch (error) {
-        finish(() => reject(error));
-      }
-    });
-
-    timeout = setTimeout(() => {
-      req.destroy(new FeedTimeoutError(timeoutMs));
-    }, timeoutMs);
-
-    req.on('error', (error) => {
-      finish(() => reject(error));
-    });
-
-    options.signal?.addEventListener('abort', () => {
-      req.destroy(options.signal?.reason instanceof Error ? options.signal.reason : createAbortError());
-    }, {
-      once: true,
-    });
-
-    req.end();
-  });
+  const body = await readResponseBody(response, maxBytes, signal);
+  return decodeFeedXml(body, response.headers['content-type']);
 }
 
 export async function fetchFeedXml(feedUrl: FeedUrl, options: OutboundFeedXmlOptions = {}): Promise<string> {
@@ -252,9 +253,9 @@ export async function fetchFeedXml(feedUrl: FeedUrl, options: OutboundFeedXmlOpt
   const timeout = setTimeout(() => {
     timeoutController.abort(new FeedTimeoutError(timeoutMs));
   }, timeoutMs);
-  let rejectOnAbort: ((reason: unknown) => void) | undefined;
+  let rejectOnAbort: (() => void) | undefined;
   const abortPromise = new Promise<never>((_resolve, reject) => {
-    rejectOnAbort = () => reject(signal.reason ?? createAbortError());
+    rejectOnAbort = () => reject(abortReason(signal));
     signal.addEventListener('abort', rejectOnAbort, { once: true });
   });
 
@@ -262,7 +263,8 @@ export async function fetchFeedXml(feedUrl: FeedUrl, options: OutboundFeedXmlOpt
     const fetchPromise = (async () => {
       const fetchOptions = { ...options, signal };
       const url = await validateFeedUrlForFetch(feedUrl, fetchOptions);
-      return requestFeedUrl(url, 0, fetchOptions);
+      throwIfAborted(signal);
+      return requestFeedUrl(url, 0, fetchOptions, signal);
     })();
 
     return await Promise.race([fetchPromise, abortPromise]);

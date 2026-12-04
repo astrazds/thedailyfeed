@@ -14,6 +14,7 @@ import { useFonts } from "expo-font";
 import Svg, { Circle, Path } from "react-native-svg";
 import { feedActivityAnnouncement } from "../lib/feed-load-activity";
 import { normalizeTimeZone } from "../lib/date-utils";
+import { feedItemIdentity } from "../lib/feed-stream-parser";
 import type { ReaderConfig } from "./src/contracts";
 import {
   readerFaces,
@@ -295,6 +296,21 @@ function Reader() {
               )}
             </View>
           )}
+          {activity.type === "failed" && frame.articles.length > 0 && (
+            <View testID="feed-failure" style={styles.fallback}>
+              <Text style={[styles.notice, { color: palette.error }]}>
+                {frame.failureMessage}
+              </Text>
+              {button(
+                "Try again",
+                () => {
+                  void refresh();
+                },
+                "retry-failed",
+                true,
+              )}
+            </View>
+          )}
           {frame.kind === "loading" &&
             frame.placeholders.map((placeholder) => (
               <View
@@ -339,7 +355,7 @@ function Reader() {
             ))}
           {frame.articles.map((item) => (
             <ArticleCard
-              key={`${item.link}|${item.pubDate.toISOString()}|${item.source}`}
+              key={feedItemIdentity(item)}
               item={item}
               palette={palette}
               contentWidth={contentWidth}

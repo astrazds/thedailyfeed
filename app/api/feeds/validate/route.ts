@@ -11,6 +11,7 @@ import {
 import { createFeedErrorResponse } from '@/lib/feed-response-adapter';
 import { validateSingleFeedUrlBody } from '@/lib/feed-request-validation';
 import { parseFeedWithRetry } from '@/lib/rss';
+import { getRedactedFeedId } from '@/lib/feed-cache';
 import { logger } from '@/lib/logger';
 import { applyRequestIdHeader } from '@/lib/request-context';
 import { createFeedOperationSignal } from '@/lib/feed-operation-budget';
@@ -87,7 +88,7 @@ export async function POST(request: Request) {
       url,
       1,
       500,
-      logger.child({ subsystem: 'feed_validation' }),
+      requestLogger.child({ subsystem: 'feed_validation' }),
       { signal }
     );
     const sourceName = parsedItems[0]?.source || new URL(url).hostname;
@@ -102,12 +103,10 @@ export async function POST(request: Request) {
       requestId,
       rateLimit
     );
-  } catch (error) {
-    const err = error instanceof Error ? error : new Error('Unknown feed validation error');
+  } catch {
     requestLogger.warn('Feed validation failed', {
       event: 'feed_validation_failed',
-      feedHost: new URL(url).hostname,
-      errorMessage: err.message,
+      feedId: getRedactedFeedId(url),
     });
     return createFeedErrorResponse(
       { error: 'Unable to parse this feed URL. Please verify it is a valid RSS/Atom feed.' },

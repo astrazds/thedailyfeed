@@ -1,6 +1,6 @@
 # Technical documentation for The Daily Feed
 
-This document reflects the 1.2.13 implementation as of October 15, 2026.
+This document reflects the 1.2.14 implementation as of December 4, 2026.
 
 ## System overview
 
@@ -111,7 +111,7 @@ Development does not register the production worker.
    - Emits cached feeds immediately as `feed_result` chunks (`status: cached`)
    - Parses missing feeds progressively and emits `feed_result` chunks (`status: success|timeout|error`)
    - Emits `done`
-6. Client replaces any snapshot preview with the first network result, then merges and sorts later results. Progress remains visible while loading. A `done` event saves the resulting snapshot, including partial or empty results. Bare stream closure ends loading without saving and leaves unfinished sources **Not checked**
+6. Client replaces a snapshot preview when a source returns a successful or cached result, then merges and sorts later results. Progress remains visible while loading. A `done` event saves the edition when at least one source succeeded or returned cached data, even if that source had no articles today. Bare stream closure ends loading without saving and leaves unfinished sources **Not checked**
 7. On request failures, client attempts same-day snapshot fallback from `localStorage` and marks that terminal state with a distinct refresh notice and aggregate retry action
 
 ## Observability and logging
@@ -129,6 +129,7 @@ Development does not register the production worker.
   - development default: pretty text
 - Child logger contexts are used for request-scoped fields
 - URL values in log context have credentials, query strings, and fragments redacted
+- RSS retrieval logs identify the feed by a hash and omit article titles. This also protects subscription tokens carried in URL paths.
 - Raw client IPs are not included in feed route logger facts by default
 
 ### API logging (`app/api/feeds/route.ts`)
@@ -184,12 +185,12 @@ Per-feed cache allows partial cache hits when feed sets change (add/remove feeds
 - Key: sorted feed URL list + timezone
 - Snapshot metadata:
   - timezone
-  - dayKey
-  - savedAt
+  - dayKey in the reader timezone at retrieval start
+  - savedAt at write time
   - serialized items
 - Only snapshots for the requested feed set, timezone, and current day are reused
 - Storage is bounded to 20 snapshots, 256,000 bytes per snapshot, and 1,500,000 bytes overall
-- Size limits can trim articles; quota failures can evict older snapshots
+- If a new snapshot fits only after evicting older snapshots, the browser saves the reduced set. If the new snapshot alone exceeds available storage, the previous set remains readable.
 - Day expiry prevents reuse but does not immediately delete stored records
 
 ### Service worker runtime caching (Serwist)
@@ -230,9 +231,9 @@ Hashed Metro JavaScript uses immutable caching.
 ### Key behavior
 
 - Uses `rss-parser` after a bounded HTTP(S) fetch with configured headers
-- Retries per feed (`FEED_RETRY_COUNT`, fallback `3`)
+- Retries transient publisher failures up to `FEED_RETRY_COUNT` times (default `3`). A timed-out attempt releases its fetch slot for another source.
 - Applies `FEED_TIMEOUT_MS` to each fetch attempt as a single budget spanning DNS resolution, all redirect legs, and response-body streaming
-- Applies per-feed timeout (`FEED_OVERALL_TIMEOUT_MS`) via `withTimeout`, spanning retry delays and every attempt
+- Starts each source's `FEED_OVERALL_TIMEOUT_MS` budget on its first attempt. Retry delays count toward that deadline and leave fetch slots available to new sources
 - Applies request-wide missing-feed timeout (`FEED_REQUEST_TIMEOUT_MS`) through the request orchestration layer
 - Progressive parser yields feed results as they complete
 - Supports bounded concurrency (`concurrency` option, default `4`)
@@ -258,18 +259,21 @@ The deadline is created once per route invocation and is never recreated at redi
 ## JSON response contract
 
 `POST /api/feeds` accepts `{ feedUrls: string[], timeZone?: string }` and returns
-`{ items, cached, timeZone }`. Each item has `title`, `link`, an ISO-string
-`pubDate`, and `source`, with optional `description` and `contentHtml`.
+`{ items, cached, timeZone, feedResults }`. Each item has `title`, `link`, an ISO-string
+`pubDate`, and `source`, with optional `description` and `contentHtml`. New
+items include a stable `entryId` scoped to their feed. The reader accepts older
+items without that field. The network response must contain an `items` array.
 `cached` means the entire requested set came from the server cache.
 
 The route accepts 1-50 input entries before normalizing and deduplicating HTTP(S)
 URLs. An empty array returns HTTP 400 without consulting the cache. Missing or
 invalid timezone values become `UTC`.
 
-JSON responses contain no per-feed outcomes. The client's JSON fallback assigns
-an aggregate success or cached status to each requested source, so row statuses
-cannot establish individual source success in this mode. NDJSON carries that
-detail. Both modes return `X-Request-Id` and use `Cache-Control: no-store`.
+`feedResults` lists each checked source’s URL, status, and item count. The reader
+maps those results to saved subscriptions by their canonical retrieval URL.
+Older JSON responses can omit `feedResults`. For those responses the reader
+uses the aggregate cached or success status. Both JSON and NDJSON responses
+return `X-Request-Id` and use `Cache-Control: no-store`.
 Errors before streaming starts, including invalid JSON, rejected input, and
 local rate limits, return ordinary non-2xx JSON responses.
 
@@ -364,9 +368,9 @@ The transport accepts up to 32 MiB of response bytes, decodes split UTF-8, and
 supports validated JSON fallback. This client resource limit also bounds an
 unfinished stream record. It is not a guarantee that every possible server
 response fits: serialization can repeat metadata and expand escaped content.
-A stream `done` or validated JSON response produces a
-snapshot persistence effect, including partial or empty results. Bare stream
-closure ends loading without saving. Unfinished sources appear as **Not checked**.
+A completed refresh can save a partial edition or a successful empty edition.
+When every source fails or remains unchecked, the reader keeps the existing
+same-day snapshot. Bare stream closure ends loading without saving. Unfinished sources appear as **Not checked**.
 Storage errors leave network results readable.
 
 Web subscriptions retain `rss-feeds`. Web snapshots retain
@@ -523,7 +527,7 @@ describes browser setup and synthetic screenshot updates.
 | `npm test --prefix mobile` | Expo transport, article, and browser-profile unit tests. |
 | `pnpm verify:expo-browser` | Starts the built web host, runs sealed style comparisons with pinned font rendering, and checks article rendering and real HTTP. |
 | `pnpm verify:web-runtime` | Installed-worker upgrade, retained subscriptions, actual offline reload, bundled fonts, snapshot rejection, and empty API caches. |
-| `mise run verify` | Locked installs, Compose validation, metadata, lint, types, both unit suites, build, browser checks, offline runtime, and an unpublished Docker image. It does not enable API integration mode. |
+| `mise run verify` | Locked installs, Compose validation, metadata, lint, types, both unit suites, build, browser checks, offline runtime, and an unpublished Docker image. The gate also exercises the local feed API and applies its streamed results to the reader lifecycle. |
 
 The Chromium browser suite uses fresh storage, intercepted synthetic feed responses,
 blocked external requests, and blocked service workers. It covers reader layout,

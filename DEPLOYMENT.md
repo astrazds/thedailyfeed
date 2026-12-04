@@ -1,6 +1,6 @@
 # Deployment
 
-This guide covers running The Daily Feed 1.2.13 in production with source-built containers and a trusted HTTPS reverse proxy.
+This guide covers running The Daily Feed 1.2.14 in production with source-built containers and a trusted HTTPS reverse proxy.
 
 The container serves the Expo web export at `/` and keeps the existing Next.js
 API routes on the same origin. Metro runs only during development. There is no
@@ -75,7 +75,7 @@ The application still requires a bearer token, and it returns 404 when
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `APP_PORT` | `3000` | Loopback host port; container port stays 3000. |
-| `APP_VERSION` | `1.2.13` | Build/runtime metadata in logs. |
+| `APP_VERSION` | `1.2.14` | Build/runtime metadata in logs. |
 | `APP_COMMIT` | `unknown` | Set by the deployment wrapper from Git. |
 | `TZ` | `UTC` | Container timezone. |
 | `LOG_LEVEL` / `LOG_FORMAT` | `info` / `json` | Operational logging. |
@@ -125,8 +125,10 @@ runtime hardening, restrict application access to the trusted proxy, and retain
 your installation's project name and network configuration during updates.
 
 The wrapper accepts a single Compose file through `COMPOSE_FILE` and an
-environment file through `ENV_FILE`. For example, with paths chosen for your
-installation:
+environment file through `ENV_FILE`. If you set `ENV_FILE`, the wrapper checks
+that it names a readable file before starting Compose. If you omit it, the
+wrapper uses `.env.production` when present. Substitute your installation’s paths
+in the following command.
 
 ```bash
 COMPOSE_PROJECT_NAME=thedailyfeed \

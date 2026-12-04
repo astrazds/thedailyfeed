@@ -8,6 +8,7 @@ import {
   normalizeFeedContentLanguage,
   normalizeSanitizedFeedContent,
 } from "../../lib/feed-content-normalization";
+import type { FeedItem } from "../../lib/types";
 import type { PreparedArticle } from "./contracts";
 
 type ContentNode =
@@ -49,6 +50,9 @@ const MAX_ARTICLE_HTML_BYTES = 128 * 1024;
 const MAX_NODES = 4000;
 const MAX_DEPTH = 40;
 const PREVIEW_LENGTH = 600;
+const MAX_PLAIN_DESCRIPTION_CHARACTERS = 16 * 1024;
+
+export type DisplayedArticle = PreparedArticle & { kind: "rich" | "plain" };
 
 function escapeHtml(value: string): string {
   return value.replace(
@@ -146,8 +150,14 @@ function boundArticle(html: string, baseUrl: string): PreparedArticle {
           if (frames.length > 1) frames.pop();
         },
         ontext(value) {
+          const children = frames[frames.length - 1].children;
+          const previous = children?.at(-1);
+          if (previous?.kind === "text") {
+            previous.value += value;
+            return;
+          }
           countNode();
-          frames[frames.length - 1].children?.push({ kind: "text", value });
+          children?.push({ kind: "text", value });
         },
         oncomment() {
           countNode();
@@ -166,13 +176,20 @@ function boundArticle(html: string, baseUrl: string): PreparedArticle {
     node.tag = `h${levels[index]}`;
   });
   let characters = 0;
+  let visible = false;
   function countText(nodes: ContentNode[]) {
     for (const node of nodes) {
-      if (node.kind === "text") characters += Array.from(node.value).length;
-      else countText(node.children);
+      if (node.kind === "text") {
+        characters += Array.from(node.value).length;
+        if (/\S/.test(node.value)) visible = true;
+      } else {
+        if (node.tag === "img") visible = true;
+        countText(node.children);
+      }
     }
   }
   countText(root);
+  if (!visible) return emptyArticle;
   const full = serialize(root);
   if (characters <= PREVIEW_LENGTH)
     return { full, preview: full, truncated: false };
@@ -225,6 +242,32 @@ export function prepareArticle(html: string, baseUrl: string): PreparedArticle {
   } catch {
     return emptyArticle;
   }
+}
+
+export function prepareArticleDisplay({
+  contentHtml,
+  description,
+  link,
+}: Pick<FeedItem, "contentHtml" | "description" | "link">): DisplayedArticle {
+  if (contentHtml) {
+    const rich = prepareArticle(contentHtml, link);
+    if (rich.full) return { kind: "rich", ...rich };
+  }
+  if (!description?.trim()) return { kind: "plain", ...emptyArticle };
+  if (!contentHtml && description.length <= MAX_ARTICLE_HTML_BYTES) {
+    const { full } = prepareArticle(`<p>${escapeHtml(description)}</p>`, link);
+    if (full) return { kind: "plain", full, preview: full, truncated: false };
+  }
+  const prefix: string[] = [];
+  for (const character of description) {
+    if (prefix.length === MAX_PLAIN_DESCRIPTION_CHARACTERS) {
+      prefix.push("…");
+      break;
+    }
+    prefix.push(character);
+  }
+  const { full } = prepareArticle(`<p>${escapeHtml(prefix.join(""))}</p>`, link);
+  return { kind: "plain", full, preview: full, truncated: false };
 }
 
 function articlePurifier(): Pick<typeof DOMPurify, "sanitize"> | null {

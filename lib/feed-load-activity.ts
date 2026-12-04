@@ -1,4 +1,4 @@
-import type { FeedSetPhase } from './feed-set-lifecycle';
+import type { FeedSetPhase, FeedStatus } from './feed-set-lifecycle';
 
 type ActivityCopy = { title: string; detail: string };
 
@@ -37,8 +37,10 @@ export function activityOf(phase: FeedSetPhase, configuredFeedCount: number): Fe
   if (phase.kind === 'no-feeds') {
     return { type: 'empty', title: configuredFeedCount === 0 ? 'No feeds yet' : 'No feeds enabled', detail: '' };
   }
-  const pending = phase.feedStatuses.filter((feed) => feed.status === 'pending').length;
-  const failed = phase.feedStatuses.filter((feed) => feed.status === 'error' || feed.status === 'timeout').length;
+  const sources = (matches: (status: FeedStatus['status']) => boolean) =>
+    new Set(phase.feedStatuses.filter((feed) => matches(feed.status)).map((feed) => feed.sourceKey)).size;
+  const pending = sources((status) => status === 'pending');
+  const failed = sources((status) => status === 'error' || status === 'timeout');
   if (pending > 0) {
     return {
       type: 'interrupted',

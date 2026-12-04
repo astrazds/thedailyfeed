@@ -109,6 +109,7 @@ export function createFeedJsonResponse(
       items: outcome.items,
       cached: outcome.cached,
       timeZone: outcome.timeZone,
+      feedResults: outcome.feedResults,
     }),
     context.rateLimit,
     context.requestId

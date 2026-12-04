@@ -62,7 +62,9 @@ registerHooks({
 
 const {
   deserializeFeedItems,
+  feedItemIdentity,
   mergeAndSortFeedItems,
+  parseFeedApiResponse,
   parseFeedStreamLine,
 } = (await import(parserPath)) as ParserModule;
 const { DEFAULT_FEEDS, feedsForReader, peekFeedInventory, runFeedManagerOperation } = (await import(feedStoragePath)) as FeedStorageModule;
@@ -78,6 +80,8 @@ class LocalStorageMock {
   private readonly store = new Map<string, string>();
 
   throwQuotaOnSet = false;
+
+  quotaBytes = Number.POSITIVE_INFINITY;
 
   get length(): number {
     return this.store.size;
@@ -100,7 +104,7 @@ class LocalStorageMock {
   }
 
   setItem(key: string, value: string): void {
-    if (this.throwQuotaOnSet) {
+    if (this.throwQuotaOnSet || String(value).length > this.quotaBytes) {
       const error = new Error('Quota exceeded') as Error & { code?: number };
       error.name = 'QuotaExceededError';
       error.code = 22;
@@ -311,7 +315,7 @@ test('offline snapshots validate items and cap serialized snapshot size', () => 
     })
   );
 
-  saveOfflineFeedSnapshot(['https://example.com/feed.xml'], 'UTC', items);
+  saveOfflineFeedSnapshot(['https://example.com/feed.xml'], 'UTC', '2026-06-01', items);
 
   const stored = JSON.parse(storage.getItem(OFFLINE_FEED_SNAPSHOT_STORAGE_KEY) ?? '[]') as unknown[];
   assert.equal(stored.length, 1);
@@ -325,7 +329,7 @@ test('offline snapshots validate items and cap serialized snapshot size', () => 
 
 test('offline snapshot storage loads stale raw snapshots for Feed set lifecycle usability decisions', () => {
   const storage = installBrowserStorage();
-  saveOfflineFeedSnapshot(['https://example.com/feed.xml'], 'UTC', [feedItem()]);
+  saveOfflineFeedSnapshot(['https://example.com/feed.xml'], 'UTC', '2026-06-01', [feedItem()]);
 
   const stored = JSON.parse(
     storage.getItem(OFFLINE_FEED_SNAPSHOT_STORAGE_KEY) ?? '[]'
@@ -344,6 +348,7 @@ test('offline snapshots ignore corrupt saved items and tolerate quota failures',
   saveOfflineFeedSnapshot(
     ['https://example.com/feed.xml'],
     'UTC',
+    '2026-06-01',
     [
       feedItem(),
       {
@@ -361,6 +366,168 @@ test('offline snapshots ignore corrupt saved items and tolerate quota failures',
 
   storage.throwQuotaOnSet = true;
   assert.doesNotThrow(() => {
-    saveOfflineFeedSnapshot(['https://example.com/other.xml'], 'UTC', [feedItem()]);
+    saveOfflineFeedSnapshot(['https://example.com/other.xml'], 'UTC', '2026-06-01', [feedItem()]);
   });
+});
+
+function feedResultLine(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    type: 'feed_result',
+    requestId: 'request-1',
+    cached: false,
+    timeZone: 'UTC',
+    totalFeeds: 1,
+    completedFeeds: 1,
+    feedUrl: 'https://example.com/feed.xml',
+    status: 'success',
+    itemCount: 1,
+    items: [feedItem()],
+    ...overrides,
+  });
+}
+
+test('network results without an items array are rejected while bad entries are dropped', () => {
+  const withoutItems = JSON.parse(feedResultLine()) as Record<string, unknown>;
+  delete withoutItems.items;
+  assert.throws(() => parseFeedStreamLine(JSON.stringify(withoutItems)), /Invalid feed stream chunk/);
+  assert.throws(() => parseFeedStreamLine(feedResultLine({ items: { 0: feedItem() } })), /Invalid feed stream chunk/);
+  assert.throws(() => parseFeedStreamLine(feedResultLine({ items: null })), /Invalid feed stream chunk/);
+
+  const cleaned = parseFeedStreamLine(feedResultLine({ items: [feedItem(), { title: 'No link' }] }));
+  assert.equal(cleaned.type === 'feed_result' && cleaned.items.length, 1);
+
+  assert.equal(parseFeedApiResponse({ cached: false }), null);
+  assert.equal(parseFeedApiResponse({ cached: false, items: 'none' }), null);
+  assert.deepEqual(parseFeedApiResponse({ cached: false, items: [feedItem(), 42] })?.items, [feedItem()]);
+});
+
+test('JSON responses keep optional per-source results and older bodies stay valid', () => {
+  assert.deepEqual(
+    parseFeedApiResponse({
+      cached: false,
+      items: [],
+      feedResults: [
+        { feedUrl: 'https://example.com/feed.xml', status: 'error', itemCount: 0 },
+        { feedUrl: 'https://example.com/bad.xml', status: 'unknown', itemCount: 0 },
+      ],
+    }),
+    {
+      cached: false,
+      items: [],
+      feedResults: [{ feedUrl: 'https://example.com/feed.xml', status: 'error', itemCount: 0 }],
+    }
+  );
+  assert.equal(parseFeedApiResponse({ cached: false, items: [], feedResults: 'all failed' }), null);
+  assert.deepEqual(parseFeedApiResponse({ cached: true, items: [] }), { cached: true, items: [] });
+});
+
+test('stable entry IDs survive the wire and keep same-link articles distinct', () => {
+  const chunk = parseFeedStreamLine(
+    feedResultLine({
+      items: [
+        feedItem({ entryId: 'entry-1' } as Partial<FeedApiResponse['items'][number]>),
+        feedItem({ entryId: 'entry-2' } as Partial<FeedApiResponse['items'][number]>),
+        { ...feedItem(), entryId: 7 },
+      ],
+    })
+  );
+  assert.equal(chunk.type, 'feed_result');
+  if (chunk.type !== 'feed_result') return;
+  assert.deepEqual(chunk.items.map((item) => item.entryId), ['entry-1', 'entry-2']);
+
+  const merged = mergeAndSortFeedItems(
+    deserializeFeedItems(chunk.items),
+    deserializeFeedItems([
+      { ...feedItem({ pubDate: '2026-06-01T05:00:00.000Z', title: 'Updated' }), entryId: 'entry-1' },
+    ])
+  );
+  assert.deepEqual(
+    merged.map((item) => [item.entryId, item.title]),
+    [
+      ['entry-1', 'Updated'],
+      ['entry-2', 'Post'],
+    ]
+  );
+  assert.equal(new Set(merged.map(feedItemIdentity)).size, merged.length);
+});
+
+test('articles saved before entry IDs keep their legacy identity', () => {
+  const [legacy] = deserializeFeedItems([feedItem()]);
+  const [identified] = deserializeFeedItems([{ ...feedItem(), entryId: 'entry-1' }]);
+  assert.equal(feedItemIdentity(legacy), feedItemIdentity(deserializeFeedItems([feedItem()])[0]));
+  assert.notEqual(feedItemIdentity(legacy), feedItemIdentity(identified));
+  assert.equal(mergeAndSortFeedItems([legacy], deserializeFeedItems([feedItem()])).length, 1);
+});
+
+test('offline snapshots record the edition day they were given and keep entry IDs', () => {
+  const storage = installBrowserStorage();
+  const before = Date.now();
+  assert.equal(
+    saveOfflineFeedSnapshot(['https://example.com/feed.xml'], 'UTC', '1999-12-31', [
+      { ...feedItem(), entryId: 'entry-1' },
+    ]),
+    true
+  );
+
+  const [stored] = JSON.parse(storage.getItem(OFFLINE_FEED_SNAPSHOT_STORAGE_KEY) ?? '[]') as Array<{
+    dayKey: string;
+    savedAt: string;
+  }>;
+  assert.equal(stored.dayKey, '1999-12-31');
+  assert.ok(Date.parse(stored.savedAt) >= before - 1000);
+  assert.equal(loadOfflineFeedSnapshot(['https://example.com/feed.xml'], 'UTC')?.items[0].entryId, 'entry-1');
+});
+
+test('a quota failure for a new snapshot keeps every readable saved snapshot', () => {
+  const storage = installBrowserStorage();
+  saveOfflineFeedSnapshot(['https://example.com/feed.xml'], 'UTC', '2026-06-01', [feedItem({ title: 'Morning' })]);
+  saveOfflineFeedSnapshot(['https://example.com/other.xml'], 'UTC', '2026-06-01', [feedItem({ title: 'Other set' })]);
+  const before = storage.getItem(OFFLINE_FEED_SNAPSHOT_STORAGE_KEY);
+
+  storage.quotaBytes = 20_000;
+  assert.equal(
+    saveOfflineFeedSnapshot(['https://example.com/feed.xml'], 'UTC', '2026-06-01', [
+      feedItem({ title: 'Evening', contentHtml: 'x'.repeat(40_000) }),
+    ]),
+    false
+  );
+  storage.quotaBytes = Number.POSITIVE_INFINITY;
+
+  assert.equal(storage.getItem(OFFLINE_FEED_SNAPSHOT_STORAGE_KEY), before);
+  assert.equal(loadOfflineFeedSnapshot(['https://example.com/feed.xml'], 'UTC')?.items[0].title, 'Morning');
+  assert.equal(loadOfflineFeedSnapshot(['https://example.com/other.xml'], 'UTC')?.items[0].title, 'Other set');
+});
+
+test('older stored snapshots without an items array stay readable as empty editions', () => {
+  const storage = installBrowserStorage();
+  storage.setItem(
+    OFFLINE_FEED_SNAPSHOT_STORAGE_KEY,
+    JSON.stringify([
+      {
+        cacheKey: 'https://example.com/feed.xml::UTC',
+        timeZone: 'UTC',
+        dayKey: '2026-06-01',
+        savedAt: '2026-06-01T08:00:00.000Z',
+      },
+    ])
+  );
+
+  assert.deepEqual(loadOfflineFeedSnapshot(['https://example.com/feed.xml'], 'UTC')?.items, []);
+});
+
+test('loads an older snapshot whose timezone spelling was preserved in the cache key', () => {
+  const storage = installBrowserStorage();
+  const feedUrl = 'https://example.com/feed.xml';
+  const timeZone = 'america/new_york';
+  storage.setItem(OFFLINE_FEED_SNAPSHOT_STORAGE_KEY, JSON.stringify([{
+    cacheKey: `${feedUrl}::${timeZone}`,
+    timeZone,
+    dayKey: '2026-06-01',
+    savedAt: '2026-06-01T12:00:00.000Z',
+    items: [feedItem()],
+  }]));
+
+  const snapshot = loadOfflineFeedSnapshot([feedUrl], 'America/New_York');
+  assert.equal(snapshot?.timeZone, 'America/New_York');
+  assert.deepEqual(snapshot.items, [feedItem()]);
 });

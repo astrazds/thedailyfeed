@@ -14,11 +14,13 @@ export async function loadSnapshot(config: ReaderConfig) {
 
 export async function saveSnapshot(
   config: ReaderConfig,
+  dayKey: string,
   items: SerializedFeedItem[],
 ): Promise<boolean> {
   return saveOfflineFeedSnapshot(
     config.feeds.map((feed) => feed.url),
     config.timeZone,
+    dayKey,
     items,
   );
 }
