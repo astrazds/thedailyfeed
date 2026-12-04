@@ -15,6 +15,7 @@ const eslintConfig = defineConfig([
     ".next/**",
     ".agents/**",
     ".codex/**",
+    "docs/verification/verify-thedailyfeed/.tools/**",
     "mobile/dist/**",
     "mobile/artifacts/**",
     "mobile/.expo/**",

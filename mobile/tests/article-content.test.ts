@@ -1,7 +1,7 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
-import { prepareArticle } from "../src/article-content";
+import { prepareArticle, prepareArticleDisplay } from "../src/article-content";
 import { beginFeedSetLifecycle } from "../../lib/feed-set-lifecycle";
 import { editionInstant, readerFrame } from "../src/reader-frame";
 
@@ -110,6 +110,13 @@ test("fails closed for byte, node and depth limits", () => {
   );
 });
 
+test("entity-heavy text counts as one node rather than one per entity", () => {
+  const text = "a &amp; b &lt; c ".repeat(3000);
+  const result = prepareArticle(`<p>${text}</p>`, base);
+  assert.equal(result.full, `<p>${text}</p>`);
+  assert.equal(result.truncated, true);
+});
+
 test("malformed input remains balanced and cannot introduce attributes or active HTML", () => {
   const result = prepareArticle(
     "<p><strong>One &lt;img src=x onerror=alert(1)&gt;<p>Two",
@@ -150,6 +157,66 @@ test("retains nested lists, quote paragraphs, code whitespace and image-only art
   });
 });
 
+test("rich markup that sanitizes to nothing falls back to the plain description", () => {
+  for (const contentHtml of [
+    "<script>alert(1)</script><iframe src='https://x.example'></iframe>",
+    "<p>&nbsp;</p><br><img src='http://127.0.0.1/x'>",
+    "x".repeat(128 * 1024 + 1),
+  ]) {
+    assert.deepEqual(
+      prepareArticleDisplay({ contentHtml, description: "Summary <b>& more</b>", link: base }),
+      {
+        kind: "plain",
+        full: "<p>Summary &lt;b&gt;&amp; more&lt;/b&gt;</p>",
+        preview: "<p>Summary &lt;b&gt;&amp; more&lt;/b&gt;</p>",
+        truncated: false,
+      },
+    );
+  }
+});
+
+test("rich markup that sanitizes to nothing without a description renders nothing", () => {
+  for (const description of [undefined, "", " \n "]) {
+    assert.deepEqual(
+      prepareArticleDisplay({ contentHtml: `<p>${"x".repeat(128 * 1024)}</p>`, description, link: base }),
+      { kind: "plain", full: "", preview: "", truncated: false },
+    );
+  }
+});
+
+test("visible rich markup keeps its own preview and expansion", () => {
+  const image = prepareArticleDisplay({
+    contentHtml: '<img src="https://journal.example/photo.png" alt="">',
+    description: "Ignored",
+    link: base,
+  });
+  assert.equal(image.kind, "rich");
+  assert.equal(image.full, '<img alt="" src="https://journal.example/photo.png">');
+  const long = prepareArticleDisplay({
+    contentHtml: `<p>${"word ".repeat(200)}</p>`,
+    description: "Ignored",
+    link: base,
+  });
+  assert.equal(long.kind, "rich");
+  assert.equal(long.truncated, true);
+  assert.notEqual(long.preview, long.full);
+});
+
+test("plain descriptions show in full up to a bounded length", () => {
+  const complete = "A description stays complete. ".repeat(35).trim();
+  assert.deepEqual(prepareArticleDisplay({ description: complete, link: base }), {
+    kind: "plain",
+    full: `<p>${complete}</p>`,
+    preview: `<p>${complete}</p>`,
+    truncated: false,
+  });
+  const longPlain = "x".repeat(32 * 1024);
+  assert.equal(prepareArticleDisplay({ description: longPlain, link: base }).full, `<p>${longPlain}</p>`);
+  const bounded = prepareArticleDisplay({ description: "&".repeat(40_000), link: base });
+  assert.equal(bounded.full, `<p>${"&amp;".repeat(16 * 1024)}…</p>`);
+  assert.equal(bounded.truncated, false);
+});
+
 test("web article preparation fails closed when the browser DOM is absent", async () => {
   const previousDocument = globalThis.document;
   const previousWindow = globalThis.window;
@@ -161,6 +228,10 @@ test("web article preparation fails closed when the browser DOM is absent", asyn
       preview: "",
       truncated: false,
     });
+    assert.deepEqual(
+      prepareArticleDisplay({ contentHtml: "<p>Untrusted</p>", description: "Untrusted", link: base }),
+      { kind: "plain", full: "", preview: "", truncated: false },
+    );
   } finally {
     globalThis.document = previousDocument;
     globalThis.window = previousWindow;

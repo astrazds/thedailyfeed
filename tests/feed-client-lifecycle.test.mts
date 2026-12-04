@@ -117,6 +117,7 @@ test('applies progressive feed results by merging duplicate items and tracking f
     {
       feedUrl: 'https://example.com/feed.xml',
       feedName: 'Example',
+      sourceKey: 'https://example.com/feed.xml',
       status: 'success',
       itemCount: 1,
     },
@@ -213,6 +214,16 @@ test('replaces an offline preview with live progressive results after the networ
 });
 
 test('uses a fresh offline snapshot as the terminal fallback for network failure', () => {
+  const withSnapshot = beginFeedSetLifecycle({
+    feeds: [{ url: 'https://example.com/feed.xml', name: 'Example' }],
+    timeZone: 'UTC',
+    now: new Date('2026-06-02T12:00:00.000Z'),
+    snapshot: {
+      timeZone: 'UTC',
+      dayKey: '2026-06-02',
+      items: [serializedFeedItem({ title: 'Fallback' })],
+    },
+  });
   const started = beginFeedSetLifecycle({
     feeds: [{ url: 'https://example.com/feed.xml', name: 'Example' }],
     timeZone: 'UTC',
@@ -220,15 +231,7 @@ test('uses a fresh offline snapshot as the terminal fallback for network failure
     snapshot: null,
   });
 
-  const fallback = failFeedSetLifecycle(started.phase, {
-    error: new Error('network failed'),
-    now: new Date('2026-06-02T12:00:00.000Z'),
-    fallbackSnapshot: {
-      timeZone: 'UTC',
-      dayKey: '2026-06-02',
-      items: [serializedFeedItem({ title: 'Fallback' })],
-    },
-  });
+  const fallback = failFeedSetLifecycle(withSnapshot.phase);
 
   assert.equal(shown(fallback.phase).loading, false);
   assert.equal(shown(fallback.phase).error, null);
@@ -236,11 +239,7 @@ test('uses a fresh offline snapshot as the terminal fallback for network failure
   assert.equal(shown(fallback.phase).refreshNotice, 'snapshot-fallback');
   assert.equal(shown(fallback.phase).items[0].title, 'Fallback');
 
-  const failed = failFeedSetLifecycle(started.phase, {
-    error: new Error('network failed'),
-    now: new Date('2026-06-02T12:00:00.000Z'),
-    fallbackSnapshot: null,
-  });
+  const failed = failFeedSetLifecycle(started.phase);
 
   assert.equal(shown(failed.phase).loading, false);
   assert.equal(shown(failed.phase).error, 'Failed to load feeds. Please try again.');
@@ -252,17 +251,14 @@ test('clears the snapshot fallback notice when network progress resumes', () => 
   const started = beginFeedSetLifecycle({
     feeds: [{ url: 'https://example.com/feed.xml', name: 'Example' }],
     timeZone: 'UTC',
-    snapshot: null,
-  });
-  const fallback = failFeedSetLifecycle(started.phase, {
-    error: new Error('network failed'),
     now: new Date('2026-06-02T12:00:00.000Z'),
-    fallbackSnapshot: {
+    snapshot: {
       timeZone: 'UTC',
       dayKey: '2026-06-02',
       items: [serializedFeedItem({ title: 'Fallback' })],
     },
   });
+  const fallback = failFeedSetLifecycle(started.phase);
 
   const resumed = applyFeedSetStreamChunk(fallback.phase, {
     type: 'feed_result',
@@ -286,18 +282,14 @@ test('rejects a stale offline snapshot as the terminal fallback for network fail
     feeds: [{ url: 'https://example.com/feed.xml', name: 'Example' }],
     timeZone: 'UTC',
     now: new Date('2026-06-02T12:00:00.000Z'),
-    snapshot: null,
-  });
-
-  const failed = failFeedSetLifecycle(started.phase, {
-    error: new Error('network failed'),
-    now: new Date('2026-06-02T12:00:00.000Z'),
-    fallbackSnapshot: {
+    snapshot: {
       timeZone: 'UTC',
       dayKey: '2026-06-01',
       items: [serializedFeedItem({ title: 'Stale fallback' })],
     },
   });
+
+  const failed = failFeedSetLifecycle(started.phase);
 
   assert.equal(shown(failed.phase).loading, false);
   assert.equal(shown(failed.phase).error, 'Failed to load feeds. Please try again.');
@@ -321,11 +313,7 @@ test('surfaces the Request ID in the client-facing error after stream metadata a
     completedFeeds: 0,
   });
 
-  const failed = failFeedSetLifecycle(withRequestId.phase, {
-    error: new Error('network failed'),
-    now: new Date('2026-06-02T12:00:00.000Z'),
-    fallbackSnapshot: null,
-  });
+  const failed = failFeedSetLifecycle(withRequestId.phase);
 
   assert.equal(
     shown(failed.phase).error,
@@ -371,6 +359,7 @@ test('persists the accumulated live items and clears progress on done', () => {
       type: 'persist_offline_snapshot',
       feedUrls: ['https://example.com/feed.xml'],
       timeZone: 'UTC',
+      dayKey: '2026-06-02',
       items: [serializedFeedItem({ title: 'Live' })],
     },
   ]);
@@ -398,6 +387,7 @@ test('applies a terminal non-stream API response and records snapshot persistenc
     {
       feedUrl: 'https://example.com/feed.xml',
       feedName: 'Example',
+      sourceKey: 'https://example.com/feed.xml',
       status: 'cached',
       itemCount: 1,
     },
@@ -407,6 +397,7 @@ test('applies a terminal non-stream API response and records snapshot persistenc
       type: 'persist_offline_snapshot',
       feedUrls: ['https://example.com/feed.xml'],
       timeZone: 'UTC',
+      dayKey: '2026-06-02',
       items: [serializedFeedItem({ title: 'Cached response' })],
     },
   ]);
@@ -457,10 +448,7 @@ test('keeps configured and enabled feed counts through loading, completion, and 
   assert.equal(shown(completed.phase).enabledFeedCount, 2);
   assert.equal(activityOf(completed.phase, 3).title, 'All feeds checked');
 
-  const failed = failFeedSetLifecycle(started.phase, {
-    error: new Error('network failed'),
-    fallbackSnapshot: null,
-  });
+  const failed = failFeedSetLifecycle(started.phase);
   assert.equal(failed.phase.kind, 'failed');
   assert.equal(shown(failed.phase).enabledFeedCount, 2);
   assert.equal(activityOf(failed.phase, 3).title, 'Unable to load feeds');
@@ -495,17 +483,13 @@ test('same-feed refresh keeps the current items and clears a fallback', () => {
     feeds: [{ url: 'https://example.com/feed.xml', name: 'Example' }],
     timeZone: 'UTC',
     now: new Date('2026-06-02T12:00:00.000Z'),
-    snapshot: null,
-  });
-  const fallback = failFeedSetLifecycle(started.phase, {
-    error: new Error('offline'),
-    now: new Date('2026-06-02T12:00:00.000Z'),
-    fallbackSnapshot: {
+    snapshot: {
       timeZone: 'UTC',
       dayKey: '2026-06-02',
       items: [serializedFeedItem({ title: 'Fallback' })],
     },
   });
+  const fallback = failFeedSetLifecycle(started.phase);
   assert.equal(fallback.phase.kind, 'snapshot-fallback');
   const continued = continueFeedSetLifecycle(fallback.phase);
   assert.equal(continued.phase.kind, 'loading');
@@ -513,4 +497,284 @@ test('same-feed refresh keeps the current items and clears a fallback', () => {
   assert.equal(continued.phase.preview, 'snapshot');
   assert.equal(continued.phase.items[0].title, 'Fallback');
   assert.equal(activityOf(continued.phase, 1).title, 'Refreshing feeds');
+});
+
+function feedResult(
+  feedUrl: string,
+  status: 'success' | 'cached' | 'error' | 'timeout',
+  items: ReturnType<typeof serializedFeedItem>[] = [],
+  progress: { totalFeeds: number; completedFeeds: number } = { totalFeeds: 1, completedFeeds: 1 }
+) {
+  return {
+    type: 'feed_result' as const,
+    requestId: 'request-terminal',
+    cached: false,
+    timeZone: 'UTC',
+    ...progress,
+    feedUrl,
+    status,
+    itemCount: items.length,
+    items,
+  };
+}
+
+function doneChunk(totalFeeds: number, completedFeeds: number, totalItemCount = 0) {
+  return {
+    type: 'done' as const,
+    requestId: 'request-terminal',
+    cached: false,
+    timeZone: 'UTC',
+    totalFeeds,
+    completedFeeds,
+    totalItemCount,
+  };
+}
+
+const sameDaySnapshot = {
+  timeZone: 'UTC',
+  dayKey: '2026-06-02',
+  items: [serializedFeedItem({ title: 'Saved this morning' })],
+};
+
+test('reflects one canonical source result onto every saved spelling of that source', () => {
+  const started = beginFeedSetLifecycle({
+    feeds: [
+      { url: 'HTTPS://Example.com/feed.xml#top', name: 'Example (old spelling)' },
+      { url: 'https://example.com/feed.xml', name: 'Example' },
+      { url: 'https://example.com/other.xml', name: 'Other' },
+    ],
+    timeZone: 'UTC',
+    now: new Date('2026-06-02T12:00:00.000Z'),
+    snapshot: null,
+  });
+  assert.equal(started.phase.kind === 'loading' && started.phase.totalFeeds, 2);
+
+  const first = applyFeedSetStreamChunk(
+    started.phase,
+    feedResult('https://example.com/feed.xml', 'success', [serializedFeedItem({ title: 'Shared' })], {
+      totalFeeds: 2,
+      completedFeeds: 1,
+    })
+  );
+  const second = applyFeedSetStreamChunk(
+    first.phase,
+    feedResult('https://example.com/other.xml', 'timeout', [], { totalFeeds: 2, completedFeeds: 2 })
+  );
+  const done = applyFeedSetStreamChunk(second.phase, doneChunk(2, 2, 1));
+
+  assert.equal(done.phase.kind, 'partial');
+  assert.deepEqual(
+    shown(done.phase).feedStatuses.map(({ feedUrl, feedName, status }) => ({ feedUrl, feedName, status })),
+    [
+      { feedUrl: 'HTTPS://Example.com/feed.xml#top', feedName: 'Example (old spelling)', status: 'success' },
+      { feedUrl: 'https://example.com/feed.xml', feedName: 'Example', status: 'success' },
+      { feedUrl: 'https://example.com/other.xml', feedName: 'Other', status: 'timeout' },
+    ]
+  );
+  assert.equal(activityOf(done.phase, 3).detail, '1 feed did not load. Try again to check these sources.');
+  assert.deepEqual(
+    done.effects.map((effect) => effect.feedUrls),
+    [['HTTPS://Example.com/feed.xml#top', 'https://example.com/feed.xml', 'https://example.com/other.xml']]
+  );
+});
+
+test('counts an interrupted source once when several saved spellings point at it', () => {
+  const started = beginFeedSetLifecycle({
+    feeds: [
+      { url: 'https://example.com/feed.xml#a', name: 'A' },
+      { url: 'https://example.com/feed.xml#b', name: 'B' },
+      { url: 'https://example.com/other.xml', name: 'Other' },
+    ],
+    timeZone: 'UTC',
+    now: new Date('2026-06-02T12:00:00.000Z'),
+    snapshot: null,
+  });
+  const other = applyFeedSetStreamChunk(
+    started.phase,
+    feedResult('https://example.com/other.xml', 'success', [serializedFeedItem()], {
+      totalFeeds: 2,
+      completedFeeds: 1,
+    })
+  );
+  const finished = finishFeedSetLifecycle(other.phase);
+
+  assert.equal(finished.phase.kind, 'interrupted');
+  assert.equal(activityOf(finished.phase, 3).detail, '1 feed was not checked. Try again to finish loading.');
+});
+
+test('a completed retrieval where every source failed keeps the same-day snapshot instead of saving an empty edition', () => {
+  const started = beginFeedSetLifecycle({
+    feeds: [
+      { url: 'https://example.com/one.xml', name: 'One' },
+      { url: 'https://example.com/two.xml', name: 'Two' },
+    ],
+    timeZone: 'UTC',
+    now: new Date('2026-06-02T12:00:00.000Z'),
+    snapshot: sameDaySnapshot,
+  });
+  const firstFailure = applyFeedSetStreamChunk(
+    started.phase,
+    feedResult('https://example.com/one.xml', 'error', [], { totalFeeds: 2, completedFeeds: 1 })
+  );
+  assert.deepEqual(shown(firstFailure.phase).items.map((item) => item.title), ['Saved this morning']);
+
+  const secondFailure = applyFeedSetStreamChunk(
+    firstFailure.phase,
+    feedResult('https://example.com/two.xml', 'timeout', [], { totalFeeds: 2, completedFeeds: 2 })
+  );
+  const done = applyFeedSetStreamChunk(secondFailure.phase, doneChunk(2, 2));
+
+  assert.deepEqual(done.effects, []);
+  assert.equal(done.phase.kind, 'snapshot-fallback');
+  assert.deepEqual(shown(done.phase).items.map((item) => item.title), ['Saved this morning']);
+  assert.deepEqual(
+    shown(done.phase).feedStatuses.map((feed) => feed.status),
+    ['error', 'timeout']
+  );
+});
+
+test('an incomplete done with no successful source fails without persisting', () => {
+  const started = beginFeedSetLifecycle({
+    feeds: [
+      { url: 'https://example.com/one.xml', name: 'One' },
+      { url: 'https://example.com/two.xml', name: 'Two' },
+    ],
+    timeZone: 'UTC',
+    now: new Date('2026-06-02T12:00:00.000Z'),
+    snapshot: null,
+  });
+  const failure = applyFeedSetStreamChunk(
+    started.phase,
+    feedResult('https://example.com/one.xml', 'error', [], { totalFeeds: 2, completedFeeds: 1 })
+  );
+  const done = applyFeedSetStreamChunk(failure.phase, doneChunk(2, 1));
+
+  assert.deepEqual(done.effects, []);
+  assert.equal(done.phase.kind, 'failed');
+  assert.equal(
+    shown(done.phase).error,
+    'Failed to load feeds. Please try again. Request ID: request-terminal.'
+  );
+  assert.deepEqual(
+    shown(done.phase).feedStatuses.map((feed) => feed.status),
+    ['error', 'pending']
+  );
+});
+
+test('a successful retrieval with no articles today still saves its empty edition', () => {
+  const started = beginFeedSetLifecycle({
+    feeds: [{ url: 'https://example.com/feed.xml', name: 'Example' }],
+    timeZone: 'UTC',
+    now: new Date('2026-06-02T12:00:00.000Z'),
+    snapshot: sameDaySnapshot,
+  });
+  const empty = applyFeedSetStreamChunk(started.phase, feedResult('https://example.com/feed.xml', 'success'));
+  const done = applyFeedSetStreamChunk(empty.phase, doneChunk(1, 1));
+
+  assert.equal(done.phase.kind, 'ready');
+  assert.deepEqual(shown(done.phase).items, []);
+  assert.deepEqual(done.effects, [
+    {
+      type: 'persist_offline_snapshot',
+      feedUrls: ['https://example.com/feed.xml'],
+      timeZone: 'UTC',
+      dayKey: '2026-06-02',
+      items: [],
+    },
+  ]);
+});
+
+test('a JSON response with per-source results distinguishes all-failed from an empty success', () => {
+  const begin = () =>
+    beginFeedSetLifecycle({
+      feeds: [
+        { url: 'https://example.com/feed.xml#saved', name: 'Example' },
+        { url: 'https://example.com/other.xml', name: 'Other' },
+      ],
+      timeZone: 'UTC',
+      now: new Date('2026-06-02T12:00:00.000Z'),
+      snapshot: sameDaySnapshot,
+    });
+
+  const allFailed = applyFeedSetApiResponse(begin().phase, {
+    cached: false,
+    items: [],
+    timeZone: 'UTC',
+    feedResults: [
+      { feedUrl: 'https://example.com/feed.xml', status: 'error', itemCount: 0 },
+      { feedUrl: 'https://example.com/other.xml', status: 'timeout', itemCount: 0 },
+    ],
+  });
+  assert.deepEqual(allFailed.effects, []);
+  assert.equal(allFailed.phase.kind, 'snapshot-fallback');
+  assert.deepEqual(shown(allFailed.phase).items.map((item) => item.title), ['Saved this morning']);
+  assert.deepEqual(shown(allFailed.phase).feedStatuses.map((feed) => feed.status), ['error', 'timeout']);
+
+  const emptySuccess = applyFeedSetApiResponse(begin().phase, {
+    cached: false,
+    items: [],
+    timeZone: 'UTC',
+    feedResults: [
+      { feedUrl: 'https://example.com/feed.xml', status: 'success', itemCount: 0 },
+      { feedUrl: 'https://example.com/other.xml', status: 'error', itemCount: 0 },
+    ],
+  });
+  assert.equal(emptySuccess.phase.kind, 'partial');
+  assert.deepEqual(shown(emptySuccess.phase).feedStatuses.map((feed) => feed.status), ['success', 'error']);
+  assert.deepEqual(emptySuccess.effects.map((effect) => effect.items), [[]]);
+});
+
+test('persists and falls back by the edition day the retrieval started in, not the day it finished', () => {
+  const lateEvening = new Date('2026-06-02T23:59:30.000Z');
+  const live = beginFeedSetLifecycle({
+    feeds: [{ url: 'https://example.com/feed.xml', name: 'Example' }],
+    timeZone: 'UTC',
+    now: lateEvening,
+    snapshot: null,
+  });
+  const withItems = applyFeedSetStreamChunk(
+    live.phase,
+    feedResult('https://example.com/feed.xml', 'success', [serializedFeedItem({ title: 'Before midnight' })])
+  );
+  const done = applyFeedSetStreamChunk(withItems.phase, doneChunk(1, 1, 1));
+  assert.deepEqual(done.effects.map((effect) => effect.dayKey), ['2026-06-02']);
+
+  const offline = beginFeedSetLifecycle({
+    feeds: [{ url: 'https://example.com/feed.xml', name: 'Example' }],
+    timeZone: 'UTC',
+    now: lateEvening,
+    snapshot: sameDaySnapshot,
+  });
+  const fallback = failFeedSetLifecycle(offline.phase);
+  assert.equal(fallback.phase.kind, 'snapshot-fallback');
+  assert.deepEqual(shown(fallback.phase).items.map((item) => item.title), ['Saved this morning']);
+});
+
+test('a terminal failure after live progress keeps the loaded articles in the failed state', () => {
+  const started = beginFeedSetLifecycle({
+    feeds: [
+      { url: 'https://example.com/one.xml', name: 'One' },
+      { url: 'https://example.com/two.xml', name: 'Two' },
+    ],
+    timeZone: 'UTC',
+    now: new Date('2026-06-02T12:00:00.000Z'),
+    snapshot: null,
+  });
+  const progress = applyFeedSetStreamChunk(
+    started.phase,
+    feedResult('https://example.com/one.xml', 'success', [serializedFeedItem({ title: 'Loaded first' })], {
+      totalFeeds: 2,
+      completedFeeds: 1,
+    })
+  );
+  assert.throws(
+    () => applyFeedSetStreamChunk(progress.phase, { type: 'error', requestId: 'request-terminal', error: 'Failed to fetch feeds' }),
+    /Failed to fetch feeds/
+  );
+  const failed = failFeedSetLifecycle(progress.phase);
+
+  assert.equal(failed.phase.kind, 'failed');
+  assert.deepEqual(failed.effects, []);
+  assert.deepEqual(shown(failed.phase).items.map((item) => item.title), ['Loaded first']);
+  assert.equal(activityOf(failed.phase, 2).type, 'failed');
 });

@@ -219,7 +219,7 @@ test('a failed refresh does not announce successful completion in the manager', 
   }));
   await send(page, [metadata, ...failures, { ...done, totalItemCount: 0 }]);
   await page.evaluate(() => window.feedLoadingTest.finish());
-  await expect(page.getByRole('heading', { name: 'No articles loaded' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Unable to load feeds', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'No new items today' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Manage feeds', exact: true }).last().click();
   const dialog = page.getByRole('dialog');
@@ -380,4 +380,68 @@ test('a failed initial request offers a working reader retry', async ({ page }, 
   await page.evaluate(() => window.feedLoadingTest.finish());
   await expect(page.getByRole('heading', { name: 'A story while other feeds load' })).toBeVisible();
   await expect(page.getByRole('main')).toHaveAttribute('aria-busy', 'false');
+});
+
+test('a stream failure after articles arrive keeps them readable with a retry', async ({ page }, info) => {
+  await controlFeedResponses(page);
+  await page.goto('/');
+  await expect.poll(() => page.evaluate(() => window.feedLoadingTest.requests)).toBe(1);
+  await send(page, [metadata, firstResult]);
+  await expect(page.getByRole('heading', { name: 'A story while other feeds load' })).toBeVisible();
+  await page.evaluate(() => window.feedLoadingTest.fail());
+  await expect(page.getByRole('main')).toHaveAttribute('aria-busy', 'false');
+  await expect(page.getByRole('heading', { name: 'A story while other feeds load' })).toBeVisible();
+  await expect(page.getByTestId('feed-failure')).toContainText('Request ID: loading-proof.');
+  await capture(page, info.project.name, 'failure-with-articles');
+  await page.getByRole('main').getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.feedLoadingTest.requests)).toBe(2);
+  await send(page, [metadata, firstResult, ...remaining, done]);
+  await page.evaluate(() => window.feedLoadingTest.finish());
+  await expect(page.getByTestId('feed-failure')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'A story while other feeds load' })).toBeVisible();
+});
+
+test('a refresh where every source fails keeps the saved edition readable and stored', async ({ page }, info) => {
+  await controlFeedResponses(page);
+  await page.goto('/');
+  await expect.poll(() => page.evaluate(() => window.feedLoadingTest.requests)).toBe(1);
+  await send(page, [metadata, firstResult, ...remaining, done]);
+  await page.evaluate(() => window.feedLoadingTest.finish());
+  const savedTitles = () => page.evaluate(() =>
+    (JSON.parse(localStorage.getItem('rss-offline-feed-snapshots-v1') ?? '[]') as Array<{ items: Array<{ title: string }> }>)
+      .flatMap(snapshot => snapshot.items.map(item => item.title)));
+  await expect.poll(savedTitles).toEqual(['A story while other feeds load']);
+  await page.getByRole('button', { name: 'Refresh feeds', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.feedLoadingTest.requests)).toBe(2);
+  const failures: FeedStreamChunk[] = subscriptions.map((feed, index) => ({
+    ...common, type: 'feed_result', completedFeeds: index + 1,
+    feedUrl: feed.url, status: index === 0 ? 'timeout' : 'error', itemCount: 0, items: [],
+  }));
+  await send(page, [metadata, ...failures, { ...done, totalItemCount: 0 }]);
+  await page.evaluate(() => window.feedLoadingTest.finish());
+  await expect(page.getByRole('main')).toHaveAttribute('aria-busy', 'false');
+  await expect(page.getByRole('main').getByText('Unable to refresh. Showing saved items from today.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'A story while other feeds load' })).toBeVisible();
+  expect(await savedTitles()).toEqual(['A story while other feeds load']);
+  await capture(page, info.project.name, 'all-sources-failed-saved');
+});
+
+test('articles that share a link stay separate when their entry IDs differ', async ({ page }) => {
+  const [story] = (firstResult as Extract<FeedStreamChunk, { type: 'feed_result' }>).items;
+  const pair: FeedStreamChunk = {
+    ...firstResult as Extract<FeedStreamChunk, { type: 'feed_result' }>,
+    itemCount: 2,
+    items: [
+      { ...story, entryId: 'field-notes:first', title: 'First note with a shared link' },
+      { ...story, entryId: 'field-notes:second', title: 'Second note with a shared link' },
+    ],
+  };
+  await controlFeedResponses(page);
+  await page.goto('/');
+  await expect.poll(() => page.evaluate(() => window.feedLoadingTest.requests)).toBe(1);
+  await send(page, [metadata, pair, ...remaining, { ...done, totalItemCount: 2 }]);
+  await page.evaluate(() => window.feedLoadingTest.finish());
+  await expect(page.getByRole('main').getByTestId('article-card')).toHaveCount(2);
+  await expect(page.getByRole('heading', { name: 'First note with a shared link' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Second note with a shared link' })).toBeVisible();
 });

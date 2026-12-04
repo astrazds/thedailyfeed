@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { FeedItem } from './types';
 import Parser from 'rss-parser';
 import { parseISO, isValid } from 'date-fns';
@@ -7,13 +8,30 @@ import {
   FEED_RETRY_COUNT,
   FEED_RETRY_DELAY_MS,
   FEED_OVERALL_TIMEOUT_MS,
+  FEED_TIMEOUT_MS,
 } from './constants';
-import { FeedTimeoutError, fetchFeedXml, isAbortError } from './feed-fetcher';
+import {
+  FeedFetchError,
+  FeedHttpStatusError,
+  FeedResponseTooLargeError,
+  FeedTimeoutError,
+  abortReason,
+  fetchFeedXml,
+  isDeadlineReason,
+  throwIfAborted,
+} from './feed-fetcher';
+import { FeedSecurityError } from './feed-security';
+import { getRedactedFeedId } from './feed-cache';
 import { feedUrl as toFeedUrl } from './url-validator';
 import { normalizeSafeArticleLink } from './feed-link-policy';
 
+type RssLogger = typeof logger;
+
 interface ParseFeedsOptions {
   overallTimeoutMs?: number;
+  attemptTimeoutMs?: number;
+  retryCount?: number;
+  retryDelayMs?: number;
   signal?: AbortSignal;
   concurrency?: number;
   requestId?: string;
@@ -21,6 +39,7 @@ interface ParseFeedsOptions {
 
 interface ParseFeedOptions {
   signal?: AbortSignal;
+  timeoutMs?: number;
 }
 
 export interface ProgressiveFeedParseResult {
@@ -28,6 +47,72 @@ export interface ProgressiveFeedParseResult {
   items: FeedItem[];
   durationMs: number;
   status: 'success' | 'timeout' | 'error';
+}
+
+type FeedFailureKind = 'timeout' | 'http' | 'network' | 'security' | 'too_large' | 'fetch' | 'parse';
+
+interface FeedFailure {
+  kind: FeedFailureKind;
+  transient: boolean;
+  httpStatus?: number;
+  errorCode?: string;
+}
+
+const TRANSIENT_NETWORK_ERROR_CODES = new Set([
+  'EAI_AGAIN',
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE',
+  'ETIMEDOUT',
+]);
+
+function describeFeedFailure(error: unknown): FeedFailure {
+  if (error instanceof FeedTimeoutError) {
+    return { kind: 'timeout', transient: true };
+  }
+  if (error instanceof FeedHttpStatusError) {
+    const status = error.status;
+    return { kind: 'http', transient: status === 408 || status === 429 || status >= 500, httpStatus: status };
+  }
+  if (error instanceof FeedResponseTooLargeError) {
+    return { kind: 'too_large', transient: false };
+  }
+  if (error instanceof FeedSecurityError) {
+    return { kind: 'security', transient: false };
+  }
+  if (error instanceof FeedFetchError) {
+    return { kind: 'fetch', transient: false };
+  }
+
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)) {
+    return { kind: 'network', transient: TRANSIENT_NETWORK_ERROR_CODES.has(code), errorCode: code };
+  }
+
+  return { kind: 'parse', transient: false };
+}
+
+function failureFacts({ kind, httpStatus, errorCode }: FeedFailure) {
+  return { failureKind: kind, httpStatus, errorCode };
+}
+
+function logAttemptFailure(
+  feedLogger: RssLogger,
+  failure: FeedFailure,
+  attempt: number,
+  maxAttempts: number,
+  willRetry: boolean
+): void {
+  feedLogger.warn('Feed fetch attempt failed', {
+    event: 'rss_feed_retry_attempt_failed',
+    attempt,
+    maxAttempts,
+    willRetry,
+    ...failureFacts(failure),
+  });
 }
 
 function decodeHtmlEntities(text: string): string {
@@ -44,123 +129,143 @@ function decodeHtmlEntities(text: string): string {
     '&#8211;': '\u2013',
     '&#8212;': '\u2014',
   };
-  
+
   return text.replace(/&[#\w]+;/g, (entity) => entities[entity] || entity);
+}
+
+function textValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return value.trim();
+  }
+
+  const text = (value as { _?: unknown } | null)?._;
+  return typeof text === 'string' ? text.trim() : '';
+}
+
+function entryIdFor(feedUrl: string, item: Parser.Item & Record<string, unknown>, fallback: [string, Date, string]): string {
+  const sourceId = textValue(item.guid) || textValue(item.id) || textValue(item['rdf:about']);
+  const [link, pubDate, title] = fallback;
+  const identity = sourceId ? ['id', sourceId] : ['fallback', link, pubDate.toISOString(), title];
+  return createHash('sha256').update(JSON.stringify([feedUrl, ...identity])).digest('hex').slice(0, 32);
 }
 
 const parser = new Parser();
 
 export async function parseFeed(
   feedUrl: string,
-  requestLogger = logger,
+  requestLogger: RssLogger = logger,
   options: ParseFeedOptions = {}
 ): Promise<FeedItem[]> {
-  try {
-    const brandedFeedUrl = toFeedUrl(feedUrl);
-    if (!brandedFeedUrl) {
-      throw new Error('Invalid feed URL. Only HTTP and HTTPS URLs are allowed.');
-    }
-    const feedXml = await fetchFeedXml(brandedFeedUrl, {
-      signal: options.signal,
-    });
-    const feed = await parser.parseString(feedXml);
-    const sourceName = feed.title || new URL(feedUrl).hostname;
-
-    const items: FeedItem[] = [];
-    
-    for (const item of feed.items || []) {
-      const itemDate = item.isoDate || item.pubDate;
-      if (!itemDate) continue;
-
-      const pubDate = item.isoDate ? parseISO(item.isoDate) : new Date(itemDate);
-      
-      if (!isValid(pubDate)) {
-        requestLogger.warn('Skipping item with invalid date', {
-          feedUrl,
-          source: sourceName,
-          title: item.title || 'Untitled',
-          itemDate,
-          event: 'rss_item_invalid_date',
-        });
-        continue;
-      }
-      
-      items.push({
-        title: decodeHtmlEntities(item.title || 'Untitled'),
-        link: normalizeSafeArticleLink(item.link || ''),
-        pubDate,
-        description: item.contentSnippet,
-        contentHtml: item.content || item['content:encoded'],
-        source: sourceName,
-      });
-    }
-    
-    return items;
-  } catch (error) {
-    const err = error instanceof Error ? error : new Error(String(error));
-    requestLogger.warn('Failed to parse feed', {
-      event: 'rss_feed_parse_error',
-      feedUrl,
-      errorMessage: err.message,
-    });
-    throw err;
+  const brandedFeedUrl = toFeedUrl(feedUrl);
+  if (!brandedFeedUrl) {
+    throw new FeedSecurityError('Invalid feed URL. Only HTTP and HTTPS URLs are allowed.');
   }
+  const feedXml = await fetchFeedXml(brandedFeedUrl, {
+    signal: options.signal,
+    timeoutMs: options.timeoutMs,
+  });
+  const feed = await parser.parseString(feedXml);
+  const sourceName = feed.title || new URL(feedUrl).hostname;
+
+  const items: FeedItem[] = [];
+  let invalidDateCount = 0;
+
+  for (const item of feed.items || []) {
+    const itemDate = item.isoDate || item.pubDate;
+    if (!itemDate) continue;
+
+    const pubDate = item.isoDate ? parseISO(item.isoDate) : new Date(itemDate);
+    if (!isValid(pubDate)) {
+      invalidDateCount += 1;
+      continue;
+    }
+
+    const title = decodeHtmlEntities(item.title || 'Untitled');
+    const link = normalizeSafeArticleLink(item.link || '');
+    items.push({
+      entryId: entryIdFor(feedUrl, item, [link, pubDate, title]),
+      title,
+      link,
+      pubDate,
+      description: item.contentSnippet,
+      contentHtml: item.content || item['content:encoded'],
+      source: sourceName,
+    });
+  }
+
+  if (invalidDateCount > 0) {
+    requestLogger.warn('Skipped feed items with invalid dates', {
+      event: 'rss_item_invalid_date',
+      feedId: getRedactedFeedId(feedUrl),
+      skippedItemCount: invalidDateCount,
+    });
+  }
+
+  return items;
 }
 
 export async function parseFeedWithRetry(
   feedUrl: string,
   maxRetries: number = FEED_RETRY_COUNT,
   retryDelay: number = FEED_RETRY_DELAY_MS,
-  requestLogger = logger,
+  requestLogger: RssLogger = logger,
   options: ParseFeedOptions = {}
 ): Promise<FeedItem[]> {
-  let lastError: Error | null = null;
-  
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+  const feedLogger = requestLogger.child({ feedId: getRedactedFeedId(feedUrl) });
+  const maxAttempts = maxRetries + 1;
+
+  for (let attempt = 1; ; attempt += 1) {
     throwIfAborted(options.signal);
 
     try {
-      const items = await parseFeed(feedUrl, requestLogger, options);
-      if (attempt > 0) {
-        requestLogger.info('Feed recovered after retry', {
+      const items = await parseFeed(feedUrl, feedLogger, options);
+      if (attempt > 1) {
+        feedLogger.info('Feed recovered after retry', {
           event: 'rss_feed_recovered_after_retry',
-          feedUrl,
-          attemptsUsed: attempt + 1,
-          maxAttempts: maxRetries + 1,
+          attemptsUsed: attempt,
+          maxAttempts,
           itemCount: items.length,
         });
       }
 
       return items;
     } catch (error) {
-      const err = error instanceof Error ? error : new Error(String(error));
-      if (isAbortError(err) || (err instanceof FeedTimeoutError && options.signal?.aborted)) {
-        throw err;
+      if (options.signal?.aborted) {
+        throw error;
       }
 
-      lastError = err;
-      requestLogger.warn('Feed fetch attempt failed', {
-        feedUrl,
-        attempt: attempt + 1,
-        maxAttempts: maxRetries + 1,
-        errorMessage: err.message,
-        event: 'rss_feed_retry_attempt_failed',
-      });
+      const failure = describeFeedFailure(error);
+      const willRetry = failure.transient && attempt < maxAttempts;
+      logAttemptFailure(feedLogger, failure, attempt, maxAttempts, willRetry);
 
-      if (attempt < maxRetries) {
-        await abortableDelay(retryDelay * (attempt + 1), options.signal);
+      if (!willRetry) {
+        feedLogger.error('Feed fetch failed', undefined, {
+          event: 'rss_feed_retry_exhausted',
+          attemptsUsed: attempt,
+          maxAttempts,
+          ...failureFacts(failure),
+        });
+        throw error;
       }
+
+      await abortableDelay(retryDelay * attempt, options.signal);
     }
   }
-  
-  requestLogger.error('All retry attempts failed for feed', lastError || undefined, {
-    event: 'rss_feed_retry_exhausted',
-    feedUrl,
-    maxAttempts: maxRetries + 1,
-  });
-
-  throw lastError || new Error('Feed parsing failed after retries');
 }
+
+interface FeedJob {
+  url: string;
+  logger: RssLogger;
+  attempts: number;
+  startedAt: number;
+  deadline: number;
+  readyAt: number;
+  lastFailure: FeedFailure | null;
+}
+
+type AttemptSettlement =
+  | { job: FeedJob; items: FeedItem[] }
+  | { job: FeedJob; error: unknown };
 
 export async function* parseFeedsProgressively(
   feedUrls: string[],
@@ -168,222 +273,216 @@ export async function* parseFeedsProgressively(
 ): AsyncGenerator<ProgressiveFeedParseResult> {
   const {
     overallTimeoutMs = FEED_OVERALL_TIMEOUT_MS,
+    attemptTimeoutMs = FEED_TIMEOUT_MS,
+    retryCount = FEED_RETRY_COUNT,
+    retryDelayMs = FEED_RETRY_DELAY_MS,
     concurrency = 4,
     signal,
     requestId,
   } = options;
   const parseStartedAt = Date.now();
-  const parseAbortController = new AbortController();
-  const abortSignal = signal
-    ? AbortSignal.any([signal, parseAbortController.signal])
-    : parseAbortController.signal;
-  const parseLogger = requestId
-    ? logger.child({ requestId, subsystem: 'rss' })
-    : logger.child({ subsystem: 'rss' });
+  const parseLogger = logger.child(requestId ? { requestId, subsystem: 'rss' } : { subsystem: 'rss' });
+  const slots = Math.max(1, concurrency);
+  const maxAttempts = retryCount + 1;
+  const attemptsController = new AbortController();
+  const attemptSignal = signal
+    ? AbortSignal.any([signal, attemptsController.signal])
+    : attemptsController.signal;
+
+  const fresh: FeedJob[] = feedUrls.map((url) => ({
+    url,
+    logger: parseLogger.child({ feedId: getRedactedFeedId(url) }),
+    attempts: 0,
+    startedAt: 0,
+    deadline: 0,
+    readyAt: 0,
+    lastFailure: null,
+  }));
+  const waiting: FeedJob[] = [];
+  const running = new Map<FeedJob, Promise<AttemptSettlement>>();
+  const finished: ProgressiveFeedParseResult[] = [];
+  let completedFeedCount = 0;
 
   parseLogger.info('Progressive RSS parsing started', {
     event: 'rss_progressive_parse_start',
     feedCount: feedUrls.length,
     overallTimeoutMs,
+    concurrency: slots,
   });
 
-  const pending = new Map<number, Promise<{ index: number; result: ProgressiveFeedParseResult }>>();
-  const effectiveConcurrency = Math.max(1, Math.min(concurrency, feedUrls.length || 1));
-  let nextIndex = 0;
+  const finish = (job: FeedJob, status: ProgressiveFeedParseResult['status'], items: FeedItem[] = []) => {
+    const durationMs = Date.now() - job.startedAt;
+    const facts = { durationMs, attemptsUsed: job.attempts };
 
-  const startFeed = (index: number) => {
-    const url = feedUrls[index];
-    const task = (async (): Promise<ProgressiveFeedParseResult> => {
-      const feedLogger = parseLogger.child({ feedUrl: url });
-      const feedStartedAt = Date.now();
-
-      try {
-        const items = await withTimeout(
-          (timeoutSignal) => parseFeedWithRetry(url, FEED_RETRY_COUNT, FEED_RETRY_DELAY_MS, feedLogger, {
-            signal: timeoutSignal,
-          }),
-          overallTimeoutMs,
-          abortSignal
-        );
-
-        const durationMs = Date.now() - feedStartedAt;
-        feedLogger.info('RSS feed parsed', {
-          event: 'rss_feed_parse_complete',
-          durationMs,
+    if (status === 'success') {
+      if (job.attempts > 1) {
+        job.logger.info('Feed recovered after retry', {
+          event: 'rss_feed_recovered_after_retry',
+          maxAttempts,
           itemCount: items.length,
+          ...facts,
         });
-
-        return {
-          feedUrl: url,
-          items,
-          durationMs,
-          status: 'success',
-        };
-      } catch (error) {
-        const durationMs = Date.now() - feedStartedAt;
-        if (error instanceof FeedTimeoutError) {
-          feedLogger.warn('Feed timed out, skipping source', {
-            event: 'rss_feed_timeout',
-            overallTimeoutMs,
-            durationMs,
-          });
-          return {
-            feedUrl: url,
-            items: [],
-            durationMs,
-            status: 'timeout',
-          };
-        }
-
-        if (abortSignal.aborted || isAbortError(error)) {
-          return {
-            feedUrl: url,
-            items: [],
-            durationMs,
-            status: 'error',
-          };
-        }
-
-        const err = error instanceof Error ? error : new Error('Unknown feed parsing error');
-        feedLogger.error('Unexpected feed parsing failure', err, {
-          event: 'rss_feed_parse_failed',
-          durationMs,
-        });
-        return {
-          feedUrl: url,
-          items: [],
-          durationMs,
-          status: 'error',
-        };
       }
-    })();
-
-    pending.set(index, task.then((result) => ({ index, result })));
-  };
-
-  while (nextIndex < feedUrls.length && pending.size < effectiveConcurrency && !abortSignal.aborted) {
-    startFeed(nextIndex);
-    nextIndex += 1;
-  }
-
-  while (pending.size > 0) {
-    if (abortSignal.aborted) {
-      parseLogger.info('Progressive RSS parsing stopped due to abort signal', {
-        event: 'rss_progressive_parse_aborted',
-        completedFeedCount: feedUrls.length - pending.size,
-        totalFeedCount: feedUrls.length,
+      job.logger.info('RSS feed parsed', { event: 'rss_feed_parse_complete', itemCount: items.length, ...facts });
+    } else if (status === 'timeout') {
+      job.logger.warn('Feed timed out, skipping source', { event: 'rss_feed_timeout', overallTimeoutMs, ...facts });
+    } else {
+      job.logger.error('Feed parsing failed', undefined, {
+        event: 'rss_feed_parse_failed',
+        ...facts,
+        ...(job.lastFailure ? failureFacts(job.lastFailure) : {}),
       });
-      parseAbortController.abort();
-      return;
     }
 
-    let next: { index: number; result: ProgressiveFeedParseResult };
-    try {
-      next = await Promise.race([
-        ...pending.values(),
-        abortSignalPromise(abortSignal),
-      ]);
-    } catch (error) {
-      if (abortSignal.aborted || isAbortError(error)) {
-        parseLogger.info('Progressive RSS parsing stopped due to abort signal', {
-          event: 'rss_progressive_parse_aborted',
-          completedFeedCount: feedUrls.length - pending.size,
-          totalFeedCount: feedUrls.length,
+    finished.push({ feedUrl: job.url, items, durationMs, status });
+  };
+
+  const finishFailed = (job: FeedJob) => finish(job, job.lastFailure?.kind === 'timeout' ? 'timeout' : 'error');
+
+  const startAttempt = (job: FeedJob, now: number) => {
+    if (job.attempts === 0) {
+      job.startedAt = now;
+      job.deadline = now + overallTimeoutMs;
+    }
+    job.attempts += 1;
+
+    const timeoutMs = Math.max(1, Math.min(attemptTimeoutMs, job.deadline - now));
+    running.set(
+      job,
+      parseFeed(job.url, job.logger, { signal: attemptSignal, timeoutMs }).then(
+        (items) => ({ job, items }),
+        (error: unknown) => ({ job, error })
+      )
+    );
+  };
+
+  const settleFailure = (job: FeedJob, error: unknown, now: number) => {
+    const failure = describeFeedFailure(error);
+    const retryAt = now + retryDelayMs * job.attempts;
+    const willRetry = failure.transient && job.attempts < maxAttempts && retryAt < job.deadline;
+    job.lastFailure = failure;
+    logAttemptFailure(job.logger, failure, job.attempts, maxAttempts, willRetry);
+
+    if (willRetry) {
+      job.readyAt = retryAt;
+      waiting.push(job);
+    } else {
+      finishFailed(job);
+    }
+  };
+
+  const takeReadyRetry = (now: number): FeedJob | undefined => {
+    const index = waiting.findIndex((job) => job.readyAt <= now);
+    return index === -1 ? undefined : waiting.splice(index, 1)[0];
+  };
+
+  let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<'abort'>((resolve) => {
+    onAbort = () => resolve('abort');
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+
+  try {
+    while (!signal?.aborted) {
+      const now = Date.now();
+
+      for (const job of waiting.filter((candidate) => candidate.deadline <= now)) {
+        waiting.splice(waiting.indexOf(job), 1);
+        finishFailed(job);
+      }
+
+      while (running.size < slots) {
+        const job = fresh.shift() ?? takeReadyRetry(now);
+        if (!job) break;
+        startAttempt(job, now);
+      }
+
+      while (finished.length > 0) {
+        completedFeedCount += 1;
+        yield finished.shift()!;
+      }
+
+      if (running.size === 0 && waiting.length === 0 && fresh.length === 0) {
+        parseLogger.info('Progressive RSS parsing completed', {
+          event: 'rss_progressive_parse_complete',
+          durationMs: Date.now() - parseStartedAt,
+          feedCount: feedUrls.length,
         });
-        parseAbortController.abort();
         return;
       }
 
-      throw error;
+      const slotFree = running.size < slots;
+      const wakeAt = Math.min(...waiting.map((job) => (slotFree ? Math.min(job.readyAt, job.deadline) : job.deadline)));
+      const tick = Number.isFinite(wakeAt)
+        ? new Promise<'tick'>((resolve) => {
+            wakeTimer = setTimeout(() => resolve('tick'), Math.max(0, wakeAt - Date.now()));
+          })
+        : null;
+
+      const wake = await Promise.race([aborted, ...running.values(), ...(tick ? [tick] : [])]);
+      clearTimeout(wakeTimer);
+
+      if (wake === 'abort' || wake === 'tick') {
+        continue;
+      }
+
+      if ('items' in wake) {
+        running.delete(wake.job);
+        finish(wake.job, 'success', wake.items);
+      } else if (!signal?.aborted) {
+        running.delete(wake.job);
+        settleFailure(wake.job, wake.error, Date.now());
+      }
     }
-    pending.delete(next.index);
-    yield next.result;
 
-    while (nextIndex < feedUrls.length && pending.size < effectiveConcurrency && !abortSignal.aborted) {
-      startFeed(nextIndex);
-      nextIndex += 1;
+    const reachedDeadline = isDeadlineReason(signal?.reason);
+    const attemptedFeedCount = running.size + waiting.length;
+    if (reachedDeadline) {
+      for (const job of running.keys()) {
+        finish(job, 'timeout');
+      }
+      waiting.forEach(finishFailed);
     }
+
+    parseLogger.info('Progressive RSS parsing stopped due to abort signal', {
+      event: 'rss_progressive_parse_aborted',
+      reason: reachedDeadline ? 'deadline' : 'cancelled',
+      completedFeedCount: completedFeedCount + (reachedDeadline ? finished.length : 0),
+      attemptedFeedCount,
+      uncheckedFeedCount: fresh.length,
+      totalFeedCount: feedUrls.length,
+    });
+
+    if (reachedDeadline) {
+      yield* finished.splice(0);
+    }
+  } finally {
+    clearTimeout(wakeTimer);
+    if (onAbort) {
+      signal?.removeEventListener('abort', onAbort);
+    }
+    attemptsController.abort();
   }
-
-  parseLogger.info('Progressive RSS parsing completed', {
-    event: 'rss_progressive_parse_complete',
-    durationMs: Date.now() - parseStartedAt,
-    feedCount: feedUrls.length,
-  });
-}
-
-function createAbortError(): Error {
-  const error = new Error('Feed operation aborted.');
-  error.name = 'AbortError';
-  return error;
-}
-
-function throwIfAborted(signal?: AbortSignal): void {
-  if (!signal?.aborted) {
-    return;
-  }
-
-  if (signal.reason instanceof Error) {
-    throw signal.reason;
-  }
-
-  throw createAbortError();
 }
 
 function abortableDelay(delayMs: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    throwIfAborted(signal);
-
-    const timeoutId = setTimeout(resolve, delayMs);
-    signal?.addEventListener('abort', () => {
-      clearTimeout(timeoutId);
-      reject(signal.reason instanceof Error ? signal.reason : createAbortError());
-    }, {
-      once: true,
-    });
-  });
-}
-
-function abortSignalPromise(signal: AbortSignal): Promise<never> {
-  return new Promise((_, reject) => {
-    throwIfAborted(signal);
-    signal.addEventListener('abort', () => {
-      reject(signal.reason instanceof Error ? signal.reason : createAbortError());
-    }, {
-      once: true,
-    });
-  });
-}
-
-async function withTimeout<T>(
-  operation: (signal: AbortSignal) => Promise<T>,
-  timeoutMs: number,
-  parentSignal?: AbortSignal
-): Promise<T> {
-  let timeoutId: ReturnType<typeof setTimeout> | null = null;
-  const timeoutController = new AbortController();
-  const signal = parentSignal
-    ? AbortSignal.any([parentSignal, timeoutController.signal])
-    : timeoutController.signal;
-
-  try {
-    timeoutId = setTimeout(() => {
-      timeoutController.abort(new FeedTimeoutError(timeoutMs));
-    }, timeoutMs);
-
-    return await operation(signal);
-  } catch (error) {
-    if (timeoutController.signal.aborted && timeoutController.signal.reason instanceof FeedTimeoutError) {
-      throw timeoutController.signal.reason;
+    if (signal?.aborted) {
+      reject(abortReason(signal));
+      return;
     }
 
-    throw error;
-  } finally {
-    if (timeoutId) {
+    const onAbort = () => {
       clearTimeout(timeoutId);
-    }
-    timeoutController.abort();
-  }
+      reject(abortReason(signal!));
+    };
+    const timeoutId = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export function filterTodayItems(

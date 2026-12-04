@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { applyFeedSetStreamChunk, beginFeedSetLifecycle } from '../lib/feed-set-lifecycle';
+import { consumeFeedResponse } from '../mobile/src/transport';
 
 const PORT = 4101;
 const BASE_URL = `http://127.0.0.1:${PORT}`;
@@ -149,40 +151,36 @@ test('returns JSON feed data in non-stream mode', { skip: !RUN_INTEGRATION_TESTS
 });
 
 test(
-  'streams NDJSON chunks with per-feed status and completion',
+  'loads an edition through the real stream for a saved URL with a fragment',
   { skip: !RUN_INTEGRATION_TESTS },
   async () => {
-  const response = await fetch(`${BASE_URL}/api/feeds?stream=1`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/x-ndjson',
-      'x-real-ip': 'integration-stream',
-    },
-    body: JSON.stringify({
-      feedUrls: [FEED_URL],
-      timeZone: 'UTC',
-    }),
-  });
+    const feed = { url: `${FEED_URL}#saved`, name: 'Fixture' };
+    const response = await fetch(`${BASE_URL}/api/feeds?stream=1`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/x-ndjson',
+        'x-real-ip': 'integration-stream',
+      },
+      body: JSON.stringify({
+        feedUrls: [feed.url],
+        timeZone: 'UTC',
+      }),
+    });
 
-  assert.equal(response.status, 200);
-  const text = await response.text();
-  const chunks = text
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
-
-  assert.ok(chunks.some((chunk) => chunk.type === 'meta'));
-  assert.ok(
-    chunks.some(
-      (chunk) =>
-        chunk.type === 'feed_result' &&
-        (chunk.status === 'cached' || chunk.status === 'success') &&
-        typeof chunk.itemCount === 'number'
-    )
-  );
-  assert.ok(chunks.some((chunk) => chunk.type === 'done'));
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type') ?? '', /application\/x-ndjson/);
+    let edition = beginFeedSetLifecycle({ feeds: [feed], timeZone: 'UTC', snapshot: null });
+    const events: string[] = [];
+    await consumeFeedResponse(response, (chunk) => {
+      events.push(chunk.type);
+      edition = applyFeedSetStreamChunk(edition.phase, chunk);
+    }, new AbortController().signal);
+    assert.deepEqual(events, ['meta', 'feed_result', 'done']);
+    assert.equal(edition.phase.kind, 'ready');
+    assert.ok(edition.phase.items.some(item => item.title === 'Integration Test Article One'));
+    assert.equal(edition.phase.feedStatuses.length, 1);
+    assert.ok(['success', 'cached'].includes(edition.phase.feedStatuses[0].status));
   }
 );
 

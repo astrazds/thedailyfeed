@@ -18,17 +18,13 @@ function snapshotFallback(items: FeedItem[]) {
     feeds: [{ url: 'https://example.com/feed.xml', name: 'Example' }],
     timeZone: 'UTC',
     now,
-    snapshot: null,
-  });
-  const failed = failFeedSetLifecycle(started.phase, {
-    error: new Error('offline'),
-    now,
-    fallbackSnapshot: {
+    snapshot: {
       timeZone: 'UTC',
       dayKey: getDayKeyForTimeZone(now, 'UTC'),
       items: items.map((item) => ({ ...item, pubDate: item.pubDate.toISOString() })),
     },
   });
+  const failed = failFeedSetLifecycle(started.phase);
   return activityOf(failed.phase, 1);
 }
 

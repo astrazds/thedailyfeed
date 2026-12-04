@@ -1,4 +1,5 @@
 export interface FeedItem {
+  entryId?: string;
   title: string;
   link: string;
   pubDate: Date;
@@ -9,13 +10,20 @@ export interface FeedItem {
 
 export type SerializedFeedItem = Omit<FeedItem, 'pubDate'> & { pubDate: string };
 
+export type FeedStreamStatus = 'cached' | 'success' | 'timeout' | 'error';
+
+export interface FeedSourceResult {
+  feedUrl: string;
+  status: FeedStreamStatus;
+  itemCount: number;
+}
+
 export interface FeedApiResponse {
   items: SerializedFeedItem[];
   cached: boolean;
   timeZone?: string;
+  feedResults?: FeedSourceResult[];
 }
-
-export type FeedStreamStatus = 'cached' | 'success' | 'timeout' | 'error';
 
 export type FeedProgressEvent<Item> =
   | {

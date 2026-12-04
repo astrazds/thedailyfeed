@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { FeedLimitError, FeedStorageError, type Feed, type FeedImportEntry, type FeedImportSummary, type FeedManagerOperationResult } from '../../lib/feed-storage';
+import { FeedManagerError, type Feed, type FeedImportEntry, type FeedImportSummary, type FeedManagerOperationResult } from '../../lib/feed-storage';
 import { feedActivityAnnouncement, type FeedLoadActivity } from '../../lib/feed-load-activity';
 import type { FeedSetLifecycleStatusItem } from '../../lib/feed-set-lifecycle';
 import type { ReaderPalette } from './contracts';
@@ -29,7 +29,7 @@ export interface FeedManagerProps {
 }
 
 function failureMessage(error: unknown, fallback: string) {
-  return error instanceof FeedStorageError || error instanceof FeedLimitError ? error.message : fallback;
+  return error instanceof FeedManagerError ? error.message : fallback;
 }
 
 function importMessage(summary: FeedImportSummary) {

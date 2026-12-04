@@ -84,6 +84,7 @@ export function useReader(config: ReaderConfig, ready: boolean): {
       feeds: currentConfig.feeds,
       timeZone: currentConfig.timeZone,
       configuredFeedCount: currentConfig.configuredFeedCount,
+      now: startedAt,
       snapshot,
     });
     const publish = (next: FeedSetLifecycleTransition) => {
@@ -96,7 +97,7 @@ export function useReader(config: ReaderConfig, ready: boolean): {
           .then(async () => {
             if (!current()) return;
             try {
-              const saved = await saveSnapshot(currentConfig, effect.items);
+              const saved = await saveSnapshot(currentConfig, effect.dayKey, effect.items);
               if (current() && !saved) setStorageNotice(STORAGE_NOTICE);
             } catch {
               if (current()) setStorageNotice(STORAGE_NOTICE);
@@ -131,14 +132,9 @@ export function useReader(config: ReaderConfig, ready: boolean): {
       if (json) publish(applyFeedSetApiResponse(active.phase, json));
       else if (active.phase.kind === "loading") publish(finishFeedSetLifecycle(active.phase));
       await writes.current;
-    } catch (error) {
+    } catch {
       if (!current()) return;
-      publish(
-        failFeedSetLifecycle(active.phase, {
-          error: error instanceof Error ? error : new Error("Unable to fetch feeds"),
-          fallbackSnapshot: snapshot,
-        }),
-      );
+      publish(failFeedSetLifecycle(active.phase));
     }
   }, [identity, ready]);
   const cancel = useCallback(() => {

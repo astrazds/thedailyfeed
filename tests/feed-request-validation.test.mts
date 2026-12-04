@@ -6,6 +6,15 @@ import {
   validateFeedRequestBody,
   validateSingleFeedUrlBody,
 } from '../lib/feed-request-validation.ts';
+import { canonicalFeedUrl } from '../lib/url-validator.ts';
+
+test('the reader and the feed API agree on the canonical retrieval URL', () => {
+  for (const saved of [' HTTPS://Example.com/rss.xml#tracking ', 'https://example.com/rss.xml', 'https://EXAMPLE.com:443/rss.xml']) {
+    assert.equal(canonicalFeedUrl(saved), 'https://example.com/rss.xml');
+    assert.equal(normalizeFeedUrl(saved), canonicalFeedUrl(saved));
+  }
+  assert.equal(canonicalFeedUrl('not a url'), null);
+});
 
 test('normalizes and dedupes feed request URLs while preserving first occurrence order', () => {
   const result = validateFeedRequestBody({

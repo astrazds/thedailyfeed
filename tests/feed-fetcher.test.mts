@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchFeedXml, FeedResponseTooLargeError, FeedTimeoutError, type OutboundFeedXmlOptions } from '../lib/feed-fetcher';
+import {
+  fetchFeedXml,
+  FeedHttpStatusError,
+  FeedResponseTooLargeError,
+  FeedTimeoutError,
+  type OutboundFeedXmlOptions,
+} from '../lib/feed-fetcher';
 import { feedUrl, type FeedUrl } from '../lib/url-validator';
 import { parseFeed, parseFeedsProgressively } from '../lib/rss';
 import { createTestServer, waitFor } from './helpers/http-test-server.mts';
@@ -189,3 +195,79 @@ test('parseFeedsProgressively timeout aborts the active feed fetch', async () =>
     await server.close();
   }
 });
+
+for (const status of [302, 503]) {
+  test(`fetchFeedXml closes a discarded HTTP ${status} response without draining its body`, async () => {
+    let discardedSocketClosed = false;
+    const server = await createTestServer((request, response) => {
+      if (request.url === '/feed.xml') {
+        response.writeHead(200, { 'Content-Type': 'application/rss+xml' });
+        response.end('<rss version="2.0"><channel><title>Target</title></channel></rss>');
+        return;
+      }
+
+      request.socket.on('close', () => {
+        discardedSocketClosed = true;
+      });
+      response.writeHead(status, { Location: '/feed.xml' });
+      response.write('x'.repeat(1024));
+    });
+
+    try {
+      const pendingFetch = fetchXml(`${server.url}/discarded.xml`, { timeoutMs: 1_000 });
+      if (status === 302) {
+        assert.ok((await pendingFetch).includes('<title>Target</title>'));
+      } else {
+        await assert.rejects(pendingFetch, FeedHttpStatusError);
+      }
+      await waitFor(() => discardedSocketClosed, 200);
+    } finally {
+      await server.close();
+    }
+  });
+}
+
+const DECODING_CASES: Array<{ name: string; contentType: string; body: Buffer }> = [
+  {
+    name: 'a Content-Type charset',
+    contentType: 'application/rss+xml; charset=windows-1252',
+    body: Buffer.from('<?xml version="1.0"?><rss version="2.0"><channel><title>Café naïve</title></channel></rss>', 'latin1'),
+  },
+  {
+    name: 'the XML declaration',
+    contentType: 'application/xml',
+    body: Buffer.from('<?xml version="1.0" encoding="ISO-8859-1"?><rss version="2.0"><channel><title>Café naïve</title></channel></rss>', 'latin1'),
+  },
+  {
+    name: 'a UTF-16LE byte order mark',
+    contentType: 'application/xml',
+    body: Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from('<?xml version="1.0" encoding="UTF-16"?><rss version="2.0"><channel><title>Café naïve</title></channel></rss>', 'utf16le'),
+    ]),
+  },
+  {
+    name: 'a UTF-8 byte order mark over a conflicting header charset',
+    contentType: 'text/xml; charset=iso-8859-1',
+    body: Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from('<?xml version="1.0"?><rss version="2.0"><channel><title>Café naïve</title></channel></rss>', 'utf8'),
+    ]),
+  },
+];
+
+for (const { name, contentType, body } of DECODING_CASES) {
+  test(`fetchFeedXml decodes feed bytes using ${name}`, async () => {
+    const server = await createTestServer((_request, response) => {
+      response.writeHead(200, { 'Content-Type': contentType });
+      response.end(body);
+    });
+
+    try {
+      const xml = await fetchXml(`${server.url}/feed.xml`);
+      assert.ok(xml.includes('<title>Café naïve</title>'), xml.slice(0, 120));
+    } finally {
+      await server.close();
+    }
+  });
+}

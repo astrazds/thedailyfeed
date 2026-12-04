@@ -87,3 +87,36 @@ test('manager validates fields and retains a pending form until validation finis
   await expect(edit.getByRole('button', { name: 'Save changes', exact: true })).toBeEnabled();
   await expect(dialog.getByRole('heading', { name: 'Feeds (4)', exact: true })).toBeAttached();
 });
+
+test('manager explains duplicate, invalid, rate-limited and unavailable feed checks', async ({ page }) => {
+  const responses = [
+    { status: 400, json: { error: 'Unable to parse this feed URL.' } },
+    { status: 429, json: { error: 'Too many requests' }, headers: { 'Retry-After': '42' } },
+    { status: 503, json: { error: 'Unavailable' } },
+  ];
+  let requests = 0;
+  await page.route('**/api/feeds/validate', route => route.fulfill(responses[requests++]));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Manage feeds', exact: true }).last().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText('Add feed', { exact: true }).first().click();
+  const add = dialog.getByTestId('add-feed-section');
+  const url = add.getByLabel('Feed URL', { exact: true });
+  const submit = () => add.getByRole('button', { name: 'Add feed', exact: true }).click();
+  await add.getByLabel('Feed name', { exact: true }).fill('Synthetic source');
+  await url.fill('https://field-notes.example/rss');
+  await submit();
+  await expect(add.getByRole('alert')).toHaveText('This feed URL is already saved as “Field Notes”.');
+  expect(requests).toBe(0);
+  await url.fill('https://synthetic.example/rss');
+  for (const message of [
+    'This URL did not return a valid RSS or Atom feed. Check the address and try again.',
+    'Too many feed checks. Wait 42 seconds, then try again.',
+    'Unable to check this feed right now. Check your connection and try again in a moment.',
+  ]) {
+    await submit();
+    await expect(add.getByRole('alert')).toHaveText(message);
+  }
+  expect(requests).toBe(3);
+  await expect(dialog.getByRole('heading', { name: 'Feeds (3)', exact: true })).toBeAttached();
+});

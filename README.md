@@ -26,7 +26,7 @@ browser coverage and the remaining physical-device checks.
 This image combines equal halves of two captures of the same synthetic reader.
 [Mobile screenshot](docs/assets/reader-narrow.png) shows the narrow layout.
 
-Current release: `1.2.13`.
+Current release: `1.2.14`.
 
 ## Install and self-host
 
@@ -134,7 +134,7 @@ mise run verify
 ```
 
 It installs locked dependencies, validates release metadata, runs lint,
-TypeScript and unit tests for the server and Expo app, exports the Expo web
+TypeScript, unit tests, and API integration tests with local publisher fixtures, exports the Expo web
 application, builds Next and the service worker, runs browser and offline-runtime
 checks, and builds one unpublished Docker image. It never deploys.
 

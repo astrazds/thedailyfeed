@@ -229,6 +229,12 @@ test('mixed feed requests filter today items, cache successful fetches, and repo
   assert.equal(outcome.fetchedFeedCount, 3);
   assert.equal(outcome.timedOutFeedCount, 1);
   assert.equal(outcome.failedFeedCount, 1);
+  assert.deepEqual(outcome.feedResults, [
+    { feedUrl: 'https://example.com/cached.xml', status: 'cached', itemCount: 1 },
+    { feedUrl: 'https://example.com/success.xml', status: 'success', itemCount: 1 },
+    { feedUrl: 'https://example.com/timeout.xml', status: 'timeout', itemCount: 0 },
+    { feedUrl: 'https://example.com/error.xml', status: 'error', itemCount: 0 },
+  ]);
   assert.deepEqual(outcome.metrics, {
     requestId: 'request-2',
     cached: false,

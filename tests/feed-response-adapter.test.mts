@@ -49,6 +49,7 @@ const outcome: FeedRequestOutcome = {
   fetchedFeedCount: 0,
   timedOutFeedCount: 0,
   failedFeedCount: 0,
+  feedResults: [{ feedUrl: 'https://example.com/feed.xml', status: 'cached', itemCount: 1 }],
   metrics: {
     requestId: 'response-request-1',
     cached: true,
@@ -127,6 +128,7 @@ test('JSON Feed responses apply standard headers and record JSON telemetry', asy
     ],
     cached: true,
     timeZone: 'UTC',
+    feedResults: [{ feedUrl: 'https://example.com/feed.xml', status: 'cached', itemCount: 1 }],
   });
   assert.equal(entries[0]?.message, 'Feed API request completed (json fetch)');
   assert.equal(entries[0]?.context?.event, 'feed_api_request_complete');

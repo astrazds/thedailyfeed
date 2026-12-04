@@ -2,7 +2,7 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { STORAGE_KEY_FEEDS } from '../lib/constants';
 import type { Feed } from '../lib/feed-storage';
-import { runFeedManagerOperation } from '../lib/feed-storage';
+import { FeedDuplicateError, runFeedManagerOperation } from '../lib/feed-storage';
 
 class LocalStorageMock {
   private readonly store = new Map<string, string>();
@@ -92,26 +92,81 @@ test('add operation validates, persists, returns the saved inventory, and notifi
   assert.equal(stored.length, 4);
 });
 
-test('add operation preserves duplicate detection without notifying feed listeners', async () => {
+test('add operation rejects a saved URL before validation without notifying feed listeners', async () => {
   saveStoredFeeds([feed()]);
   const seenEvents: string[] = [];
   window.addEventListener('feedsUpdated', (event) => {
     seenEvents.push(event.type);
   });
+  let validated = false;
 
   await assert.rejects(
     runFeedManagerOperation({
       type: 'add',
       name: 'Duplicate',
-      url: 'https://example.com/rss.xml',
-      validateFeedUrl: async () => {},
+      url: ' https://example.com/rss.xml ',
+      validateFeedUrl: async () => { validated = true; },
     }),
-    /Feed already exists: Example/
+    (error: unknown) => error instanceof FeedDuplicateError && error.message === 'This feed URL is already saved as “Example”.'
   );
 
+  assert.equal(validated, false);
   assert.deepEqual(seenEvents, []);
   const stored = JSON.parse(localStorage.getItem(STORAGE_KEY_FEEDS) ?? '[]') as unknown[];
   assert.equal(stored.length, 1);
+});
+
+test('duplicate detection reports a full inventory duplicate as a duplicate', async () => {
+  saveStoredFeeds(inventory(50));
+  await assert.rejects(runFeedManagerOperation({
+    type: 'add', name: 'Again', url: 'https://example.com/7.xml', validateFeedUrl: async () => {},
+  }), FeedDuplicateError);
+});
+
+test('manual duplicate detection keeps exact stored URL semantics', async () => {
+  saveStoredFeeds([feed()]);
+  const result = await runFeedManagerOperation({
+    type: 'add', name: 'Port variant', url: 'https://example.com:443/rss.xml', validateFeedUrl: async () => {},
+  });
+  assert.deepEqual(result.feeds.map(item => item.url), ['https://example.com/rss.xml', 'https://example.com:443/rss.xml']);
+});
+
+test('add operation rechecks duplicates after validation resolves', async () => {
+  saveStoredFeeds([feed()]);
+  const concurrent = feed({ id: 'feed-2', name: 'Other tab', url: 'https://example.com/late.xml' });
+  await assert.rejects(runFeedManagerOperation({
+    type: 'add', name: 'Late', url: 'https://example.com/late.xml',
+    validateFeedUrl: async () => { saveStoredFeeds([feed(), concurrent]); },
+  }), (error: unknown) => error instanceof FeedDuplicateError && error.existingName === 'Other tab');
+  assert.equal(JSON.parse(localStorage.getItem(STORAGE_KEY_FEEDS)!).length, 2);
+});
+
+test('edit operation rejects another feed URL before validation and rechecks after it', async () => {
+  const second = feed({ id: 'feed-2', name: 'Second', url: 'https://example.com/second.xml' });
+  saveStoredFeeds([feed(), second]);
+  let validated = false;
+  await assert.rejects(runFeedManagerOperation({
+    type: 'edit', id: 'feed-1', name: 'Example', url: second.url,
+    validateFeedUrl: async () => { validated = true; },
+  }), FeedDuplicateError);
+  assert.equal(validated, false);
+
+  await assert.rejects(runFeedManagerOperation({
+    type: 'edit', id: 'feed-1', name: 'Example', url: 'https://example.com/moved.xml',
+    validateFeedUrl: async () => { saveStoredFeeds([feed(), { ...second, url: 'https://example.com/moved.xml' }]); },
+  }), FeedDuplicateError);
+  assert.equal(JSON.parse(localStorage.getItem(STORAGE_KEY_FEEDS)!)[0].url, 'https://example.com/rss.xml');
+});
+
+test('a name-only edit keeps its own URL and still validates it', async () => {
+  saveStoredFeeds([feed()]);
+  const validatedUrls: string[] = [];
+  const result = await runFeedManagerOperation({
+    type: 'edit', id: 'feed-1', name: 'Renamed', url: 'https://example.com/rss.xml',
+    validateFeedUrl: async (url) => { validatedUrls.push(url); },
+  });
+  assert.deepEqual(validatedUrls, ['https://example.com/rss.xml']);
+  assert.equal(result.feeds[0].name, 'Renamed');
 });
 
 test('add operation preserves validation failure behavior without mutating storage', async () => {
