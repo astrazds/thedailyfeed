@@ -461,13 +461,14 @@ Empty inventory, missing data, and the old Expo proof are decided in
   TypeScript range is `~6.0.3` and its Node type range is `^22.0.0`. Those type
   declarations do not select a different server runtime.
 - [Dependabot](.github/dependabot.yml) checks the root pnpm package, the Expo npm
-  package, GitHub Actions, and the Dockerfile weekly. Each directory gets one
-  pull request for minor and patch updates and one for security updates. Each
-  major update gets its own pull request, and nothing merges automatically.
-- Dependabot version updates skip Node image majors, Expo SDK majors, and
-  `@types/node` 25 or later. They also skip the React and React Native versions
-  that Expo selects. Security updates still apply to every dependency. Upgrade
-  the Expo SDK with `npx expo install expo@^<sdk> --fix`.
+  package, GitHub Actions, and the Dockerfile weekly. The npm and Actions
+  configurations group security fixes separately from routine minor and patch
+  updates. Expo SDK packages, React, and React Native share a version-update
+  group so reviewers can check them together with `npx expo install --check`
+  from `mobile/`. Review Node image and type changes against the pinned runtime.
+- The [dependency audit workflow](.github/workflows/dependency-audit.yml) checks
+  both lockfiles weekly and on manual dispatch. A failing job shows which
+  package manager reported an advisory or could not complete its audit.
 
 ### Containers and GitHub Actions
 
