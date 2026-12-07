@@ -38,7 +38,7 @@
     "playwright-style-baseline": "npm:@playwright/test@1.63.0",
     "pngjs": "^7.0.0",
     "tsx": "^4.23.15",
-    "typescript": "~6.0.3"
+    "typescript": "~7.0.2"
   },
   "overrides": {
     "@expo/fingerprint@^0.22.0": {
