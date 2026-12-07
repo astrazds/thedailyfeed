@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { Text, TextInput, View, useWindowDimensions, type TextInputInstance } from 'react-native';
 import type { Feed } from '../../../lib/feed-storage';
 import type { ReaderPalette } from '../contracts';
 import { readerFaces } from '../reader-theme';
@@ -34,8 +34,8 @@ export function FeedForm({ feed, isEditing, palette, pending, disabled, failure,
 }) {
   const [draft, setDraft] = useState<Draft>({ name: feed?.name ?? '', url: feed?.url ?? '' });
   const [errors, setErrors] = useState<Errors>(EMPTY_ERRORS);
-  const nameRef = useRef<TextInput>(null);
-  const urlRef = useRef<TextInput>(null);
+  const nameRef = useRef<TextInputInstance>(null);
+  const urlRef = useRef<TextInputInstance>(null);
   const { width } = useWindowDimensions();
   const feedId = feed?.id;
   useEffect(() => { if (feedId !== undefined) focusLater(() => nameRef.current); }, [feedId]);

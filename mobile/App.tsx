@@ -5,6 +5,7 @@ import {
   Text,
   Pressable,
   StyleSheet,
+  type PressableInstance,
   type TextStyle,
   useWindowDimensions,
   useColorScheme,
@@ -49,7 +50,7 @@ function Reader() {
   const completedFeeds = activity.type === "loading" ? activity.completed : 0;
   const totalFeeds = activity.type === "loading" ? activity.total : 0;
   const [settings, setSettings] = useState(false);
-  const refreshButton = useRef<View>(null);
+  const refreshButton = useRef<PressableInstance>(null);
   const [contentWidth, setContentWidth] = useState(Math.min(width - 48, 585));
   const openSettings = () => setSettings(true);
   const button = (

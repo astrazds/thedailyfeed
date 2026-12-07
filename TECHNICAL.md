@@ -1,6 +1,6 @@
 # Technical documentation for The Daily Feed
 
-This document reflects the 1.2.15 implementation as of December 4, 2026.
+This document reflects the 1.2.16 implementation as of December 7, 2026.
 
 ## System overview
 
@@ -8,9 +8,9 @@ The Daily Feed uses Expo and React Native for its web application. Expo Metro
 exports the client bundle. Next.js serves that export at `/` alongside the
 existing App Router API routes. There is one reader implementation.
 
-The supported server runtime is Node.js 24. The Expo package has its own locked
-React and React Native dependencies in `mobile/package.json`. The root package
-owns the server dependencies and release version.
+The supported server runtime is Node.js 26. Expo selects compatible React and
+React Native versions for the reader. `mobile/package-lock.json` locks the Expo
+dependencies. The root package owns the server dependencies and release version.
 
 The client uses progressive feed retrieval, timezone-aware today filtering,
 and browser-local subscription and snapshot storage. The server keeps a bounded
@@ -438,28 +438,24 @@ Empty inventory, missing data, and the old Expo proof are decided in
 ### Containerization
 
 - Multi-stage Docker build (`Dockerfile`)
-- Multi-architecture Node.js 24.19.0 / Alpine 3.24.1 base image pinned by OCI
+- Multi-architecture Node.js 26.14.0 / Alpine 3.25.0 base image pinned by OCI
   index digest
-- pnpm 11.24.0 pinned across repository metadata, the Docker build, and CI
+- pnpm 12.26.0 pinned across repository metadata, the Docker build, and CI
 - Standalone Next.js output used for runtime image
 - Runs as non-root user in final image
 - Compose hardens the runtime with a read-only root filesystem, dropped Linux capabilities, `no-new-privileges`, process/resource limits, graceful shutdown, and tmpfs runtime scratch/cache paths
 
 ### Dependency toolchain policy
 
-- pnpm 11's default one-day package maturity check, exotic-subdependency
+- pnpm 12's default one-day package maturity check, exotic-subdependency
   blocking, and strict dependency-build behavior remain enabled.
 - `pnpm-workspace.yaml` uses `allowBuilds` to allow the Serwist CLI's required
   `esbuild` binary setup while explicitly blocking `sharp` and `unrs-resolver`
   lifecycle scripts. Transitive overrides pin compatible fixes for selected
   dependencies.
-- Node stays on the reviewed Node 24 LTS line. In the root server package,
-  `@types/node` stays on 24, TypeScript stays on 5.9, and ESLint stays on 9 until
-  the corresponding Node 26, TypeScript 7, and ESLint 10 integrations are
-  supported by this Next.js toolchain.
-- The Expo package has its own npm lockfile and dependency versions. Its current
-  TypeScript range is `~6.0.3` and its Node type range is `^22.0.0`. Those type
-  declarations do not select a different server runtime.
+- The server and its Node type declarations use Node 26 LTS. The root package
+  uses TypeScript 6.0 because `eslint-config-next` requires TypeScript below 6.1.
+  Its React, accessibility, and import lint plugins support ESLint through 9.
 - [Dependabot](.github/dependabot.yml) checks the root pnpm package, the Expo npm
   package, GitHub Actions, and the Dockerfile weekly. The npm and Actions
   configurations group security fixes separately from routine minor and patch

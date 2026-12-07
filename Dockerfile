@@ -1,9 +1,8 @@
 # Multi-stage build for optimized production image
-FROM node:24-alpine@sha256:d32cdf619f63fe0471182d08996dd516c6275bb5fd31ae06e55a570bd9e1ad43 AS base
+FROM node:26-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS base
 
-ARG PNPM_VERSION=11.24.0
-RUN corepack enable pnpm \
-    && corepack install --global "pnpm@${PNPM_VERSION}" \
+ARG PNPM_VERSION=12.26.0
+RUN npm install --global "pnpm@${PNPM_VERSION}" \
     && pnpm --version | grep -Fx "${PNPM_VERSION}"
 
 # Install dependencies only when needed

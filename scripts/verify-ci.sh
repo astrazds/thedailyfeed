@@ -1,8 +1,8 @@
 #!/usr/bin/env sh
 set -eu
 
-EXPECTED_NODE_MAJOR=24
-EXPECTED_PNPM_VERSION=11.24.0
+EXPECTED_NODE_MAJOR=26
+EXPECTED_PNPM_VERSION=12.26.0
 
 fail() {
   printf 'verification failed: %s\n' "$1" >&2
@@ -49,6 +49,7 @@ if [ "${GITHUB_ACTIONS:-false}" = true ]; then
 else
   pnpm exec playwright install chromium
 fi
+npm run install:style-browser --prefix mobile
 pnpm test:browser
 pnpm verify:web-runtime
 pnpm verify:expo-browser
