@@ -235,8 +235,10 @@ export function prepareArticle(html: string, baseUrl: string): PreparedArticle {
     return emptyArticle;
   }
   try {
+    const sanitized = purify.sanitize(html, { ...FEED_CONTENT_SANITIZER_CONFIG, RETURN_DOM_FRAGMENT: true });
+    if (!sanitized) return emptyArticle;
     const root = document.implementation.createHTMLDocument("").createElement("div");
-    root.append(purify.sanitize(html, { ...FEED_CONTENT_SANITIZER_CONFIG, RETURN_DOM_FRAGMENT: true }));
+    root.append(sanitized);
     normalizeSanitizedFeedContent(root, baseUrl);
     return boundArticle(root.innerHTML, baseUrl);
   } catch {

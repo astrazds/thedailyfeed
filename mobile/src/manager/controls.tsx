@@ -1,5 +1,5 @@
 import type { ReactNode, Ref } from 'react';
-import { Pressable, Text, View, type ViewStyle } from 'react-native';
+import { Pressable, Text, type PressableInstance, type ViewStyle } from 'react-native';
 import type { ReaderPalette } from '../contracts';
 import { readerFaces } from '../reader-theme';
 
@@ -14,7 +14,7 @@ export function Action({ children, onPress, palette, disabled = false, kind = 'n
   disabled?: boolean;
   kind?: 'neutral' | 'primary' | 'danger' | 'delete';
   label?: string;
-  buttonRef?: Ref<View>;
+  buttonRef?: Ref<PressableInstance>;
   small?: boolean;
   style?: ViewStyle;
 }) {

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type ViewInstance } from 'react-native';
 import { FeedManagerError, type Feed, type FeedImportEntry, type FeedImportSummary, type FeedManagerOperationResult } from '../../lib/feed-storage';
 import { feedActivityAnnouncement, type FeedLoadActivity } from '../../lib/feed-load-activity';
 import type { FeedSetLifecycleStatusItem } from '../../lib/feed-set-lifecycle';
@@ -53,7 +53,7 @@ export function FeedManager({ feeds, apply, isOpen, onClose, palette, activity, 
   const [failure, setFailure] = useState<Failure | null>(null);
   const [message, setMessage] = useState('');
   const session = useRef(0);
-  const heading = useRef<View>(null);
+  const heading = useRef<ViewInstance>(null);
   const openRef = useRef(isOpen);
   useLayoutEffect(() => { openRef.current = isOpen; }, [isOpen]);
   const { width } = useWindowDimensions();

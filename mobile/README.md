@@ -94,9 +94,15 @@ Each case uses fixed UTC time, synthetic feeds, light and dark themes, and
 
 ```sh
 cd mobile
+npm run install:style-browser
 FONTCONFIG_FILE="$PWD/tests/style-fontconfig.conf" \
   STYLE_TARGET_URL=http://localhost:3000 npm run verify:style
 ```
+
+The baseline was captured with Chromium 153.0.8010.12. The `playwright-style-baseline`
+development dependency pins Playwright 1.63.0, which ships that Chromium.
+`scripts/style-gate-playwright.mjs` resolves it for `scripts/verify-style.ts`
+only. The other browser checks use the current Playwright and its Chromium.
 
 The comparison rejects changed baseline hashes, changed comparison code, a
 different Chromium version, and any nonzero pixel difference. The fixtures

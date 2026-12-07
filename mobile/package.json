@@ -10,37 +10,38 @@
     "test": "tsx --test tests/*.test.ts",
     "verify:web": "tsx scripts/verify-web.ts",
     "export:web": "expo export --platform web",
-    "verify:style": "tsx scripts/verify-style.ts compare",
-    "verify:articles": "tsx scripts/verify-articles.ts"
+    "verify:style": "tsx --import ./scripts/style-gate-playwright.mjs scripts/verify-style.ts compare",
+    "verify:articles": "tsx scripts/verify-articles.ts",
+    "install:style-browser": "node node_modules/playwright-style-baseline/cli.js install chromium"
   },
   "dependencies": {
-    "@native-html/render": "1.0.3",
-    "dompurify": "^3.5.0",
-    "expo": "57.0.34",
-    "expo-font": "~57.0.4",
-    "htmlparser2": "^10.0.0",
-    "react": "19.2.3",
-    "react-dom": "19.2.3",
-    "react-native": "0.86.3",
-    "react-native-safe-area-context": "~5.7.0",
-    "react-native-svg": "15.15.4",
-    "react-native-web": "~0.21.0"
+    "@native-html/render": "1.0.4",
+    "dompurify": "^3.5.1",
+    "expo": "58.1.1",
+    "expo-font": "~58.0.12",
+    "htmlparser2": "^12.0.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-svg": "15.16.0",
+    "react-native-web": "~0.21.4"
   },
   "devDependencies": {
-    "@playwright/test": "^1.58.0",
+    "@playwright/test": "1.65.2",
     "@types/jsdom": "^30.0.0",
-    "@types/node": "^22.0.0",
-    "@types/pixelmatch": "^5.2.6",
+    "@types/node": "^26.6.11",
     "@types/pngjs": "^6.0.5",
-    "@types/react": "~19.2.2",
-    "jsdom": "^30.1.3",
-    "pixelmatch": "^7.2.0",
+    "@types/react": "~19.3.3",
+    "jsdom": "^31.0.1",
+    "pixelmatch": "^8.0.0",
+    "playwright-style-baseline": "npm:@playwright/test@1.63.0",
     "pngjs": "^7.0.0",
-    "tsx": "^4.21.0",
+    "tsx": "^4.23.15",
     "typescript": "~6.0.3"
   },
   "overrides": {
-    "@expo/fingerprint@^0.20.17": {
+    "@expo/fingerprint@^0.22.0": {
       "minimatch": "^11.0.8"
     }
   }

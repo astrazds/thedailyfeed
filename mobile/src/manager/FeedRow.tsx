@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Text, View, useWindowDimensions } from 'react-native';
+import { Text, View, useWindowDimensions, type PressableInstance } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import type { Feed } from '../../../lib/feed-storage';
 import type { FeedSetLifecycleStatusItem } from '../../../lib/feed-set-lifecycle';
@@ -20,8 +20,8 @@ export function FeedRow({ feed, palette, status, loading, confirming, pending, o
   onEdit: () => void;
   onToggle: () => void;
 }) {
-  const cancel = useRef<View>(null);
-  const deleteButton = useRef<View>(null);
+  const cancel = useRef<PressableInstance>(null);
+  const deleteButton = useRef<PressableInstance>(null);
   const { width } = useWindowDimensions();
   useEffect(() => { if (confirming) focusLater(() => cancel.current); }, [confirming]);
   const successful = status === 'success' || status === 'cached';
