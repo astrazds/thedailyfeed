@@ -44,10 +44,15 @@ pnpm exec tsc --noEmit
 RUN_INTEGRATION_TESTS=true pnpm test
 pnpm build
 
+# verify:articles and verify:web import mobile's @playwright/test. Playwright
+# stores each browser build under that package's revision, so the root install
+# does not satisfy a different mobile revision.
 if [ "${GITHUB_ACTIONS:-false}" = true ]; then
   pnpm exec playwright install --with-deps chromium
+  npm --prefix mobile exec -- playwright install --with-deps chromium
 else
   pnpm exec playwright install chromium
+  npm --prefix mobile exec -- playwright install chromium
 fi
 npm run install:style-browser --prefix mobile
 pnpm test:browser
