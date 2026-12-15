@@ -26,7 +26,7 @@ browser coverage and the remaining physical-device checks.
 This image combines equal halves of two captures of the same synthetic reader.
 [Mobile screenshot](docs/assets/reader-narrow.png) shows the narrow layout.
 
-Current release: `1.2.16`.
+Current release: `1.2.17`.
 
 ## Install and self-host
 
