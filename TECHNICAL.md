@@ -1,6 +1,6 @@
 # Technical documentation for The Daily Feed
 
-This document reflects the 1.2.16 implementation as of December 7, 2026.
+This document reflects the 1.2.17 implementation as of December 7, 2026.
 
 ## System overview
 
