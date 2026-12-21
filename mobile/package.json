@@ -28,17 +28,17 @@
     "react-native-web": "~0.21.4"
   },
   "devDependencies": {
-    "@playwright/test": "1.66.0",
+    "@playwright/test": "1.66.1",
     "@types/jsdom": "^30.0.0",
     "@types/node": "^26.6.12",
     "@types/pngjs": "^6.0.5",
-    "@types/react": "~19.3.3",
-    "jsdom": "^31.2.0",
+    "@types/react": "~19.3.4",
+    "jsdom": "^31.3.0",
     "pixelmatch": "^8.0.0",
     "playwright-style-baseline": "npm:@playwright/test@1.63.0",
     "pngjs": "^7.0.0",
-    "tsx": "^4.23.15",
-    "typescript": "~7.0.2"
+    "tsx": "^4.23.16",
+    "typescript": "~7.1.2"
   },
   "overrides": {
     "@expo/fingerprint@>=0.22.0 <1.0.0": {
