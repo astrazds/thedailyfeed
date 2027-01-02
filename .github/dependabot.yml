@@ -5,6 +5,12 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # typescript-eslint, which eslint-config-next loads, refuses to start under
+    # TypeScript 7. Remove this entry when eslint-config-next accepts it:
+    # https://github.com/typescript-eslint/typescript-eslint/issues/10940
+    ignore:
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     groups:
       root-security:
         applies-to: security-updates

@@ -462,6 +462,8 @@ Empty inventory, missing data, and the old Expo proof are decided in
   updates. Expo SDK packages, React, and React Native share a version-update
   group so reviewers can check them together with `npx expo install --check`
   from `mobile/`. Review Node image and type changes against the pinned runtime.
+  Dependabot ignores major TypeScript updates for the root package until
+  `eslint-config-next` accepts TypeScript 7.
 - The [dependency audit workflow](.github/workflows/dependency-audit.yml) checks
   both lockfiles weekly and on manual dispatch. A failing job shows which
   package manager reported an advisory or could not complete its audit.
