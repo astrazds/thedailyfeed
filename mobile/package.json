@@ -44,9 +44,13 @@
     "@expo/fingerprint@>=0.22.0 <1.0.0": {
       "minimatch": "^11.0.8"
     },
+    "@native-html/transient-render-engine": {
+      "domutils": "^4.1.0"
+    },
     "react-native-svg": {
       "css-select": {
-        "css-what": "^8.1.0"
+        "css-what": "^8.1.0",
+        "domutils": "^4.1.0"
       }
     }
   }
